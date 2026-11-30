@@ -109,8 +109,24 @@ test('polygonAoi fills at res 8 without sql10 when asked', async () => {
     assert.equal(a8.sql10, undefined);
     assert.match(a8.sql, /h3_polygon_wkt_to_cells\(wkt, 8\)/);
     assert.notEqual(a8.key, polygonAoi([g], 'x').key);
-    assert.match(polygonAoi([g], 'x').sql10, /wkt, 10/);
+    const small = { type: 'Polygon', coordinates: [[[0, 0], [0.1, 0], [0.1, 0.1], [0, 0]]] };   // about 60 km²
+    assert.match(polygonAoi([small], 'x').sql10, /wkt, 10/);
     assert.throws(() => polygonAoi([g], 'x', { res: 9 }));
+});
+
+test('polygonAoi fills a part over COARSE_FILL_KM2 at res 8 and expands it to res-10 children', async () => {
+    const { polygonAoi, COARSE_FILL_KM2 } = await import('../sources/polygon.js');
+    const big = [[0, 0], [1, 0], [1, 1], [0, 0]];                       // about 6,000 km²
+    const small = [[2, 0], [2.1, 0], [2.1, 0.1], [2, 0]];               // about 60 km²
+    assert.equal(COARSE_FILL_KM2, 1000);
+    const both = polygonAoi([{ type: 'MultiPolygon', coordinates: [[big], [small]] }], 'x').sql10;
+    assert.match(both, /h3_cell_to_children\(c8, 10\)/);
+    assert.match(both, /h3_polygon_wkt_to_cells\(wkt, 8\)/);
+    assert.match(both, /h3_polygon_wkt_to_cells\(wkt, 10\)/);         // the small part keeps the exact fill
+    assert.match(both, / UNION ALL /);
+    assert.ok(both.indexOf('2.100000') > both.indexOf('wkt, 10') - 2000);
+    const onlySmall = polygonAoi([{ type: 'Polygon', coordinates: [small] }], 'x').sql10;
+    assert.doesNotMatch(onlySmall, /h3_cell_to_children/);
 });
 
 test('a drawn area ranks against the scores the table shows: ties share the rank, of = n + 1', () => {
