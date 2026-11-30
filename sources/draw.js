@@ -5,7 +5,7 @@
  * on the DuckDB server), so every section's SQL runs unchanged.
  */
 
-const MAX_VERTICES = 5000;
+import { toLonLat, simplifyForRes, prepNote } from './geojson-prep.js';
 
 export class DrawTool {
     constructor(mapView, { onDone }) {
@@ -82,11 +82,17 @@ export class DrawTool {
     }
 }
 
-/** Polygon/MultiPolygon geometries from a GeoJSON file (FeatureCollection, Feature or geometry). */
-export async function readGeoJsonFile(file) {
+/**
+ * Polygon/MultiPolygon geometries from a GeoJSON file (FeatureCollection,
+ * Feature or geometry), in longitude/latitude and simplified for filling at
+ * H3 resolution res, with a note on any conversion or simplification:
+ * { geoms, note }.
+ */
+export async function readGeoJsonUpload(file, { res = 10 } = {}) {
     if (file.size > 20e6) throw new Error('File is larger than 20 MB; simplify it first.');
     let gj;
     try { gj = JSON.parse(await file.text()); } catch { throw new Error('Not a GeoJSON file.'); }
+    const crs = toLonLat(gj);
     const geoms = [];
     const visit = o => {
         if (!o) return;
@@ -97,13 +103,15 @@ export async function readGeoJsonFile(file) {
     };
     visit(gj);
     if (!geoms.length) throw new Error('No polygons found in this file.');
-    let n = 0;
-    const count = c => (typeof c[0] === 'number' ? n++ : c.forEach(count));
-    geoms.forEach(g => count(g.coordinates));
-    if (n > MAX_VERTICES) throw new Error(`The polygons have ${n.toLocaleString()} vertices; please simplify to under ${MAX_VERTICES.toLocaleString()}.`);
     const lonlat = c => (typeof c[0] === 'number' ? Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90 : c.every(lonlat));
     if (!geoms.every(g => lonlat(g.coordinates))) throw new Error('Coordinates must be longitude/latitude (EPSG:4326).');
-    return geoms;
+    const simplified = simplifyForRes(geoms, res);
+    return { geoms: simplified.geoms, note: prepNote({ crs, simplified }) };
+}
+
+/** The geometries alone, as readGeoJsonUpload reads them. */
+export async function readGeoJsonFile(file, opts) {
+    return (await readGeoJsonUpload(file, opts)).geoms;
 }
 
 const empty = () => ({ type: 'FeatureCollection', features: [] });
