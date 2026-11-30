@@ -252,7 +252,7 @@ ${this.stateText()}`;
 
     async run(sql) {
         const aoi = this.ex.state.aoi;
-        const expanded = aoi ? this.ex.engine.expandFor(sql, aoi, 'chat') : sql;
+        const expanded = aoi ? this.ex.engine.expandFor(sql, await this.ex.engine.prepared(aoi), 'chat') : sql;
         if (/\{\{\w+\}\}/.test(expanded)) throw new Error('The SQL uses area tokens, but no area is chosen. Ask the reader to choose one, or call select_area.');
         return this.ex.engine.client.query(expanded, { aoi });
     }

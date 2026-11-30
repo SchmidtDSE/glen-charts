@@ -524,7 +524,7 @@ export class Engine {
      */
     constructor(config, { mcpUrl, statewide = null, client = null, dataBase = '.', tokens = {} } = {}) {
         this.config = config;
-        this.client = client || new McpQueryClient(mcpUrl || config.app.mcp_url);
+        this.client = client || new McpQueryClient(mcpUrl || config.app.mcp_url, { maxInFlight: config.app.mcp_max_in_flight ?? 3 });
         this.dataBase = dataBase;
         this.tokens = tokens;
         this.cache = new Map();          // key → Promise<rows>
@@ -555,6 +555,27 @@ export class Engine {
         return expand(theme.sql[queryName], this.tokensFor(aoi), `${theme.id}/${theme.queries[queryName]?.file || queryName}`);
     }
 
+    /**
+     * The AOI as its queries should read it. An area with a prepare(client,
+     * aoi) function (a drawn or uploaded polygon: polygon.js compactAoi) is
+     * prepared once per page: prepare returns new { sql, sql10 } for its
+     * cells, or null, and every query reads the area with them. Any other
+     * area is read as it is, and so is one whose preparing failed.
+     */
+    async prepared(aoi) {
+        if (typeof aoi?.prepare !== 'function') return aoi;
+        const key = `prepared|${aoi.key}`;
+        if (!this.cache.has(key)) {
+            this.cache.set(key, aoi.prepare(this.client, aoi).catch(err => {
+                console.warn(`Preparing ${aoi.label || aoi.key} failed; each query uses the area as it is.`, err);
+                this.cache.delete(key);
+                return null;
+            }));
+        }
+        const cells = await this.cache.get(key);
+        return cells ? { ...aoi, ...cells, prepare: undefined } : aoi;
+    }
+
     /** Any SQL template (e.g. one written in chat) expanded for an area. */
     expandFor(sql, aoi, where = '') {
         return expand(sql, this.tokensFor(aoi), where);
@@ -568,9 +589,9 @@ export class Engine {
             // precomputed rows for a named area when they exist, else live; the
             // SQL is expanded only when it has to run, so a template problem
             // never hides rows that were already computed
-            const p = this.precomputed(theme, queryName, aoi).then(rows => {
+            const p = this.precomputed(theme, queryName, aoi).then(async rows => {
                 if (rows) return rows;
-                const sql = this.sqlFor(theme, queryName, aoi);
+                const sql = this.sqlFor(theme, queryName, await this.prepared(aoi));
                 return this.client.query(sql, { aoi }).catch(err => { err.sql = sql; throw err; })
                     .then(live => this.drawnPct(theme, queryName, aoi, live));
             }).catch(err => {
