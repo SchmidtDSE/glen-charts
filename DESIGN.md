@@ -99,7 +99,7 @@ import { representation } from './represent.js';      // app-specific chart type
 
 createExplorer({
   config: './config/app.json',
-  sources: [statewide(), jurisdictions(), polygonSource({ maxVertices: 5000 })],
+  sources: [statewide(), jurisdictions(), polygonSource()],
   tokens: { LAND: (aoi, app) => landCells(aoi, app) },
   charts: { representation },
   overlays: [conservedAreas],                           // map layer, legend, popup

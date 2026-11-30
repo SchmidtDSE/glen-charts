@@ -14,7 +14,7 @@
  * {{AOI10}}, much faster on large areas for apps whose SQL reads only h8.
  */
 
-import { DrawTool, readGeoJsonFile } from './draw.js';
+import { DrawTool, readGeoJsonUpload } from './draw.js';
 import { polygonAoi } from './polygon.js';
 import { escapeHtml } from '../core/format.js';
 
@@ -60,7 +60,9 @@ export function polygonSource({ id = 'draw', label = 'Draw / upload', descriptio
                 e.target.value = '';
                 if (!file) return;
                 try {
-                    use(await readGeoJsonFile(file), file.name.replace(/\.(geo)?json$/i, ''));
+                    const { geoms, note } = await readGeoJsonUpload(file, { res });
+                    use(geoms, file.name.replace(/\.(geo)?json$/i, ''));
+                    if (note) help.textContent = `${file.name}: ${note}`;
                 } catch (err) {
                     help.textContent = err.message;
                 }

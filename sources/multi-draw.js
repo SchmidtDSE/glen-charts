@@ -16,9 +16,10 @@
  */
 
 import { DrawTool } from './draw.js';
+import { toLonLat, simplifyForRes, prepNote } from './geojson-prep.js';
+import { POLYFILL_RES } from './units.js';
 import { escapeHtml } from '../core/format.js';
 
-export const MAX_VERTICES = 20000;
 const HINT = 'Click to add points; double-click or click the first point to finish a shape. Press Done when you have drawn them all.';
 
 export class UnitSetEditor {
@@ -57,7 +58,7 @@ export class UnitSetEditor {
             try {
                 const feats = await readGeoJsonFeatures(file, this.label);
                 this.add(feats);
-                this.message(`Read ${feats.length} ${feats.length === 1 ? 'shape' : 'shapes'} from ${file.name}.`);
+                this.message(`Read ${feats.length} ${feats.length === 1 ? 'shape' : 'shapes'} from ${file.name}${feats.note ? `; ${feats.note}` : '.'}`);
                 this.mv.fitTo?.(this.units.map(u => u.geometry));
             } catch (err) {
                 this.message(err.message, true);
@@ -111,11 +112,6 @@ export class UnitSetEditor {
     }
 
     add(feats, example = null) {
-        const total = [...this.units, ...feats].reduce((n, f) => n + vertexCount(f.geometry), 0);
-        if (total > MAX_VERTICES) {
-            this.message(`These shapes have ${total.toLocaleString()} vertices in all; please simplify them to under ${MAX_VERTICES.toLocaleString()}.`, true);
-            return;
-        }
         for (const f of feats) {
             this.n += 1;
             this.units.push({ id: `${this.prefix}${this.n}`, name: f.name, geometry: f.geometry, ha: areaHa(f.geometry), ...(example && { example }) });
@@ -167,7 +163,12 @@ export async function readGeoJsonFeatures(file, label = 'unit') {
     if (file.size > 50e6) throw new Error('File is larger than 50 MB; simplify it first.');
     let gj;
     try { gj = JSON.parse(await file.text()); } catch { throw new Error('Not a GeoJSON file.'); }
-    return geoJsonFeatures(gj, label);
+    const crs = toLonLat(gj);
+    const feats = geoJsonFeatures(gj, label);
+    const simplified = simplifyForRes(feats.map(f => f.geometry), POLYFILL_RES);
+    simplified.geoms.forEach((g, i) => { feats[i].geometry = g; });
+    feats.note = prepNote({ crs, simplified });
+    return feats;
 }
 
 /** Polygon features of a parsed GeoJSON object: [{ name, geometry }]. */
@@ -189,13 +190,6 @@ export function geoJsonFeatures(gj, label = 'unit') {
     const lonlat = c => (typeof c[0] === 'number' ? Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90 : c.every(lonlat));
     if (!out.every(f => lonlat(f.geometry.coordinates))) throw new Error('Coordinates must be longitude and latitude (EPSG:4326).');
     return out;
-}
-
-function vertexCount(g) {
-    let n = 0;
-    const walk = c => (typeof c[0] === 'number' ? n++ : c.forEach(walk));
-    walk(g.coordinates);
-    return n;
 }
 
 /** Spherical polygon area in hectares (outer rings minus holes). */

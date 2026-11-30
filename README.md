@@ -345,7 +345,7 @@ A chart type's `load(ctx)` returns its data (default: the query's rows); `ctx` i
 
 A source adds an area mode with its own controls. The library ships two, which `area_sources` in `app.json` turns on without any JavaScript:
 
-- `sources/polygon-source.js`, `polygonSource()`: draw a polygon or upload GeoJSON. Not kept in the link. A polygon smaller than one resolution-10 cell (about 1.5 ha, so many parcels) gets the cell under an interior point.
+- `sources/polygon-source.js`, `polygonSource()`: draw a polygon or upload GeoJSON. Not kept in the link. An upload in Web Mercator (a `crs` naming EPSG:3857, as ArcGIS exports it) is converted to longitude/latitude, and one naming any other projection is refused. Uploaded polygons are simplified at a quarter of the fill resolution's hexagon edge (about 19 m at resolution 10), since H3's polyfill time grows with cells times vertices; the upload message gives the vertex counts before and after. A polygon smaller than one resolution-10 cell (about 1.5 ha, so many parcels) gets the cell under an interior point.
 - `sources/isochrone-source.js`, `isochroneSource()`: the area reachable from a point (map click or address search) by walking, cycling or driving within a time budget, from a [Valhalla](https://github.com/valhalla/valhalla) router. Its bands add `{{BANDS10}}` (every cell with the smallest band that reaches it), `{{ORIGIN_LAT}}` and `{{ORIGIN_LON}}` to theme SQL, and the point, mode and time are kept in the link (`#@37.8,-122.27?mode=walk&t=15`). Configured in `app.json`:
 
   ```json
