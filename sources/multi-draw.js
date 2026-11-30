@@ -16,7 +16,9 @@
  */
 
 import { DrawTool } from './draw.js';
-import { toLonLat, simplifyForRes, prepNote } from './geojson-prep.js';
+import { toLonLat, simplifyForRes, prepNote, areaHa } from './geojson-prep.js';
+
+export { areaHa };
 import { POLYFILL_RES } from './units.js';
 import { escapeHtml } from '../core/format.js';
 
@@ -192,21 +194,6 @@ export function geoJsonFeatures(gj, label = 'unit') {
     return out;
 }
 
-/** Spherical polygon area in hectares (outer rings minus holes). */
-export function areaHa(g) {
-    const R = 6371008.8, rad = Math.PI / 180;
-    const ring = r => {
-        let s = 0;
-        for (let i = 0; i < r.length - 1; i++) {
-            const [x1, y1] = r[i], [x2, y2] = r[i + 1];
-            s += (x2 - x1) * rad * (2 + Math.sin(y1 * rad) + Math.sin(y2 * rad));
-        }
-        return Math.abs(s * R * R / 2);
-    };
-    const poly = p => ring(p[0]) - p.slice(1).reduce((a, h) => a + ring(h), 0);
-    const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
-    return polys.reduce((a, p) => a + poly(p), 0) / 1e4;
-}
 
 export const fmtHa = ha => (ha >= 100 ? `${Math.round(ha).toLocaleString()} ha` : `${ha.toFixed(ha >= 10 ? 0 : 1)} ha`);
 const capitalize = s => s.charAt(0).toUpperCase() + s.slice(1);

@@ -103,7 +103,56 @@ function keep(pts, tol2) {
     return kept;
 }
 
-/** One ring simplified at tol metres, or the ring itself if that leaves under 4 positions. */
+/** Orientation of c relative to a→b: 1, -1, or 0 when collinear. */
+const orient = (a, b, c) => Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+const onSeg = (a, b, c) => Math.min(a[0], b[0]) <= c[0] && c[0] <= Math.max(a[0], b[0]) && Math.min(a[1], b[1]) <= c[1] && c[1] <= Math.max(a[1], b[1]);
+
+function crosses(p1, p2, p3, p4) {
+    const o1 = orient(p1, p2, p3), o2 = orient(p1, p2, p4), o3 = orient(p3, p4, p1), o4 = orient(p3, p4, p2);
+    if (o1 !== o2 && o3 !== o4) return true;
+    return (o1 === 0 && onSeg(p1, p2, p3)) || (o2 === 0 && onSeg(p1, p2, p4))
+        || (o3 === 0 && onSeg(p3, p4, p1)) || (o4 === 0 && onSeg(p3, p4, p2));
+}
+
+/**
+ * Segments of a closed ring (idx: indices into pts, first === last position)
+ * that cross a non-adjacent segment, found through a grid of buckets.
+ * Returns the set of segment numbers j (segment j runs idx[j] → idx[j+1]).
+ */
+function crossingSegments(pts, idx) {
+    const m = idx.length - 1;                       // segments
+    let len = 0;
+    for (let j = 0; j < m; j++) len += Math.hypot(pts[idx[j + 1]][0] - pts[idx[j]][0], pts[idx[j + 1]][1] - pts[idx[j]][1]);
+    const size = Math.max(len / m, 1e-6) * 2;
+    const grid = new Map();
+    const bad = new Set();
+    for (let j = 0; j < m; j++) {
+        const a = pts[idx[j]], b = pts[idx[j + 1]];
+        const x0 = Math.floor(Math.min(a[0], b[0]) / size), x1 = Math.floor(Math.max(a[0], b[0]) / size);
+        const y0 = Math.floor(Math.min(a[1], b[1]) / size), y1 = Math.floor(Math.max(a[1], b[1]) / size);
+        const seen = new Set();
+        for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+            const key = x * 1e7 + y;
+            let cell = grid.get(key);
+            if (!cell) grid.set(key, cell = []);
+            for (const k of cell) {
+                if (seen.has(k)) continue;
+                seen.add(k);
+                if (j - k === 1 || (k === 0 && j === m - 1)) continue;   // neighbours share a vertex
+                if (crosses(a, b, pts[idx[k]], pts[idx[k + 1]])) { bad.add(j); bad.add(k); }
+            }
+            cell.push(j);
+        }
+    }
+    return bad;
+}
+
+/**
+ * One ring simplified at tol metres. Where simplifying makes the ring cross
+ * itself, the original positions between the two ends of each crossing
+ * segment are put back, until no segment crosses another; the ring as given
+ * is assumed valid. A ring left with under 4 positions is returned as given.
+ */
 function simplifyRing(ring, tol) {
     if (ring.length <= 4) return ring;
     const lat0 = ring[0][1] * Math.PI / 180;
@@ -117,12 +166,18 @@ function simplifyRing(ring, tol) {
         if (d > fd) { fd = d; far = i; }
     }
     const tol2 = tol * tol;
-    const k1 = keep(pts.slice(0, far + 1), tol2);
-    const k2 = keep(pts.slice(far), tol2);
-    const out = [];
-    for (let i = 0; i <= far; i++) if (k1[i]) out.push(ring[i]);
-    for (let i = 1; i < k2.length; i++) if (k2[i]) out.push(ring[far + i]);
-    return out.length >= 4 ? out : ring;
+    const kept = new Uint8Array(pts.length);
+    keep(pts.slice(0, far + 1), tol2).forEach((k, i) => { if (k) kept[i] = 1; });
+    keep(pts.slice(far), tol2).forEach((k, i) => { if (k) kept[far + i] = 1; });
+    for (let pass = 0; pass < 50; pass++) {
+        const idx = [];
+        for (let i = 0; i < pts.length; i++) if (kept[i]) idx.push(i);
+        if (idx.length < 4) return ring;
+        const bad = crossingSegments(pts, idx);
+        if (!bad.size) return idx.map(i => ring[i]);
+        for (const j of bad) for (let i = idx[j]; i <= idx[j + 1]; i++) kept[i] = 1;
+    }
+    return ring;
 }
 
 function simplifyGeometry(g, tol) {
@@ -151,4 +206,20 @@ export function prepNote({ crs, simplified }) {
         parts.push(`simplified from ${simplified.from.toLocaleString()} to ${simplified.to.toLocaleString()} vertices at ${Math.round(simplified.tolerance)} m`);
     }
     return parts.length ? `${parts.join('; ')}.` : '';
+}
+
+/** Spherical polygon area in hectares (outer rings minus holes). */
+export function areaHa(g) {
+    const R = 6371008.8, rad = Math.PI / 180;
+    const ring = r => {
+        let s = 0;
+        for (let i = 0; i < r.length - 1; i++) {
+            const [x1, y1] = r[i], [x2, y2] = r[i + 1];
+            s += (x2 - x1) * rad * (2 + Math.sin(y1 * rad) + Math.sin(y2 * rad));
+        }
+        return Math.abs(s * R * R / 2);
+    };
+    const poly = p => ring(p[0]) - p.slice(1).reduce((a, h) => a + ring(h), 0);
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
+    return polys.reduce((a, p) => a + poly(p), 0) / 1e4;
 }
