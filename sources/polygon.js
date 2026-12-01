@@ -68,29 +68,31 @@ export function polygonAoi(geometries, label, { res = 10 } = {}) {
 }
 
 /**
- * Most cells compactAoi will list in a query. Each costs about 20 bytes of
- * SQL, so this keeps a query under nginx's default 1 MB request body.
+ * Most cells compactAoi will list in a query, about 20 MB of SQL at 20 bytes
+ * a cell; the query servers take request bodies up to 32 MB.
  */
-export const MAX_COMPACT_CELLS = 30000;
+export const MAX_COMPACT_CELLS = 1000000;
 
 /**
- * SQL for the AOI's cells listed rather than filled, { sql, sql10 }, so a
- * page fills a polygon once instead of in every query. One query fills it
- * and compacts the cells (h3_compact_cells: whole blocks of children become
- * their parent, exactly); the returned SQL lists the compacted cells and
- * expands them back to their children. On the 8.4 Mha Central California task-force boundary,
- * 5,216,095 resolution-10 cells compact to 7,111, 135 kB of SQL against the
- * 400 kB of the polygons, and expanding them took 0.19 s against 6.75 s to
- * fill (DuckDB 2.0.1, locally). Returns null, keeping the fill, when the list
- * would pass MAX_COMPACT_CELLS.
+ * Whether queries should list an area's compacted cells rather than fill its
+ * polygons: when the list is the shorter SQL, up to MAX_COMPACT_CELLS. A
+ * compact area lists far shorter than its polygons (the 8.4 Mha Central
+ * California task-force boundary: 142 kB against 401 kB); a scatter of small
+ * polygons compacts poorly but still lists shorter (23,188 Sierra fire and
+ * treatment polygons: 3.8 MB against 9.5 MB, so a page of 11 queries sent
+ * 47.5 MB rather than 104 MB); a small drawn polygon fills fast and its
+ * polygon is the shorter SQL, so it keeps filling.
  */
+export const listBeatsFill = (cells, listBytes, fillBytes) => cells > 0 && cells <= MAX_COMPACT_CELLS && listBytes < fillBytes;
+
 export async function compactAoi(client, aoi) {
     const res = aoi.sql10 ? 10 : 8;
     const rows = await client.query(`SELECT c::VARCHAR AS c FROM (SELECT unnest(h3_compact_cells(list(${res === 10 ? 'h10' : 'h8'}))) AS c FROM (${res === 10 ? aoi.sql10 : aoi.sql}))`);
-    if (!rows.length || rows.length > MAX_COMPACT_CELLS) return null;
     const ids = rows.map(r => String(r.c));
     if (!ids.every(c => /^\d+$/.test(c))) throw new Error('compactAoi: the server returned a cell that is not an H3 index');
-    const cells = `SELECT unnest(h3_cell_to_children(p, ${res})) AS c FROM (SELECT unnest([${ids.join(', ')}]::UBIGINT[]) AS p)`;
+    const list = ids.join(', ');
+    if (!listBeatsFill(ids.length, list.length, (res === 10 ? aoi.sql10 : aoi.sql).length)) return null;
+    const cells = `SELECT unnest(h3_cell_to_children(p, ${res})) AS c FROM (SELECT unnest([${list}]::UBIGINT[]) AS p)`;
     // compacted cells do not overlap, so their children need no DISTINCT
     if (res === 8) return { sql: `SELECT h3_cell_to_parent(c, 0) AS h0, c AS h8 FROM (${cells})` };
     const sql10 = `SELECT h3_cell_to_parent(c, 0) AS h0, h3_cell_to_parent(c, 8) AS h8, c AS h10 FROM (${cells})`;

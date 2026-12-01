@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { McpQueryClient } from '../core/mcp.js';
 import { Engine } from '../core/engine.js';
-import { polygonAoi, compactAoi, MAX_COMPACT_CELLS } from '../sources/polygon.js';
+import { polygonAoi, compactAoi, listBeatsFill, MAX_COMPACT_CELLS } from '../sources/polygon.js';
 
 const square = { type: 'Polygon', coordinates: [[[-120, 37], [-119.9, 37], [-119.9, 37.1], [-120, 37.1], [-120, 37]]] };
 const reply = rows => new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify(rows) }] } }));
@@ -48,6 +48,7 @@ test('a polygon area is filled once per page and its queries read the listed cel
     const app = {};
     const engine = new Engine({ app }, { client, dataBase: null });
     const aoi = { ...polygonAoi([square], 'Square'), params: { ptype: 'y' } };
+    aoi.sql10 += ' '.repeat(1000);       // polygons longer than the two listed cells
     await Promise.all([engine.run(theme, 'a', aoi), engine.run(theme, 'b', aoi)]);
     assert.equal(sent.filter(s => /h3_compact_cells/.test(s)).length, 1);
     const queries = sent.filter(s => !/h3_compact_cells/.test(s));
@@ -75,13 +76,23 @@ test('an area whose fill fails, or whose list is too long, keeps its polygons', 
     } finally {
         console.warn = warn;
     }
-    const long = Array.from({ length: MAX_COMPACT_CELLS + 1 }, (_, i) => ({ c: String(617733120275513343n + BigInt(i)) }));
+    // a list longer than the polygons keeps the fill
+    const long = Array.from({ length: 200 }, (_, i) => ({ c: String(617733120275513343n + BigInt(i)) }));
     assert.equal(await compactAoi({ query: async () => long }, aoi), null);
     await assert.rejects(compactAoi({ query: async () => [{ c: "1); DROP TABLE x; --" }] }, aoi), /not an H3 index/);
 });
 
+test('cells are listed when that is shorter SQL than the polygons, up to MAX_COMPACT_CELLS', () => {
+    assert.equal(listBeatsFill(7111, 142e3, 401e3), true);          // a compact boundary
+    assert.equal(listBeatsFill(190171, 3.6e6, 9.46e6), true);       // a scatter of small polygons
+    assert.equal(listBeatsFill(464, 9e3, 600), false);              // a small drawn polygon
+    assert.equal(listBeatsFill(MAX_COMPACT_CELLS + 1, 1, 2), false);
+    assert.equal(listBeatsFill(0, 0, 100), false);
+});
+
 test('a resolution-8 polygon area lists resolution-8 cells', async () => {
     const aoi = polygonAoi([square], 'Square', { res: 8 });
+    aoi.sql += ' '.repeat(1000);
     let asked = '';
     const out = await compactAoi({ query: async sql => { asked = sql; return [{ c: '613229523021856767' }]; } }, aoi);
     assert.match(asked, /list\(h8\)/);
