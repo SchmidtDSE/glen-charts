@@ -6,19 +6,43 @@
  *
  * Every query is wrapped so DuckDB returns a single JSON array (one cell),
  * which sidesteps parsing the server's markdown table output.
+ *
+ * A client sends at most maxInFlight calls at once (default 3) and queues the
+ * rest, so one page's charts do not take every query slot on a shared server
+ * at the same moment. The timeout starts when a call is sent, not while it
+ * waits in the queue.
  */
 
 let _id = 0;
 
 export class McpQueryClient {
-    /** headers: extra request headers, e.g. { Authorization: 'Bearer …' } for a private replica (Node only; never put a secret in browser code). */
-    constructor(url, { timeoutMs = 300000, headers = {} } = {}) {
+    /**
+     * headers: extra request headers, e.g. { Authorization: 'Bearer …' } for a private replica (Node only; never put a secret in browser code).
+     * maxInFlight: calls sent at once; the rest wait their turn.
+     */
+    constructor(url, { timeoutMs = 300000, headers = {}, maxInFlight = 3 } = {}) {
         this.url = url;
         this.timeoutMs = timeoutMs;
         this.headers = headers;
+        this.maxInFlight = Math.max(1, maxInFlight);
+        this.inFlight = 0;
+        this.waiting = [];
     }
 
     async callTool(name, args) {
+        if (this.inFlight >= this.maxInFlight) await new Promise(resolve => this.waiting.push(resolve));
+        else this.inFlight++;
+        try {
+            return await this.send(name, args);
+        } finally {
+            // hand the slot straight to the next call, or free it
+            const next = this.waiting.shift();
+            if (next) next();
+            else this.inFlight--;
+        }
+    }
+
+    async send(name, args) {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
         try {

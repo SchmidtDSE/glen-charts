@@ -5,6 +5,10 @@
  * The cells are res 10 (sql10); sql is their res-8 parents. With res 8 the
  * polygon is filled at res 8 directly and there is no sql10 ({{AOI10}} is
  * empty): about 49 times fewer cells, for apps whose SQL reads only h8.
+ *
+ * Such an AOI's prepare is compactAoi: the engine runs it once per page
+ * (Engine.prepared) and every query then reads the listed cells instead of
+ * filling the polygon again.
  */
 
 import { interiorPoint } from './units.js';
@@ -50,7 +54,7 @@ export function polygonAoi(geometries, label, { res = 10 } = {}) {
     const ws = parts.map(p => p.row);
     const fill = (r, rows = ws) => `SELECT unnest(CASE WHEN len(cs) = 0 THEN [h3_latlng_to_cell(lat, lng, ${r})] ELSE cs END) AS c FROM (SELECT h3_polygon_wkt_to_cells(wkt, ${r}) AS cs, lat, lng FROM (VALUES ${rows.join(', ')}) t(wkt, lat, lng))`;
     if (Number(res) === 8) {
-        return { key: `poly8:${hash(ws.join())}`, kind: 'polygon', label, sql: `SELECT DISTINCT h3_cell_to_parent(c, 0) AS h0, c AS h8 FROM (${fill(8)})` };
+        return withPrepare({ key: `poly8:${hash(ws.join())}`, kind: 'polygon', label, sql: `SELECT DISTINCT h3_cell_to_parent(c, 0) AS h0, c AS h8 FROM (${fill(8)})` });
     }
     if (Number(res) !== 10) throw new Error(`polygonAoi: res must be 8 or 10, not ${res}`);
     const fine = parts.filter(p => p.km2 < COARSE_FILL_KM2).map(p => p.row);
@@ -60,8 +64,40 @@ export function polygonAoi(geometries, label, { res = 10 } = {}) {
         coarse.length && `SELECT unnest(h3_cell_to_children(c8, 10)) AS c FROM (SELECT DISTINCT unnest(h3_polygon_wkt_to_cells(wkt, 8)) AS c8 FROM (VALUES ${coarse.join(', ')}) t(wkt))`,
     ].filter(Boolean).join(' UNION ALL ');
     const sql10 = `SELECT DISTINCT h3_cell_to_parent(c, 0) AS h0, h3_cell_to_parent(c, 8) AS h8, c AS h10 FROM (${cells})`;
-    return { key: `poly:${hash(ws.join())}`, kind: 'polygon', label, sql10, sql: `SELECT DISTINCT h0, h8 FROM (${sql10})` };
+    return withPrepare({ key: `poly:${hash(ws.join())}`, kind: 'polygon', label, sql10, sql: `SELECT DISTINCT h0, h8 FROM (${sql10})` });
 }
+
+/**
+ * Most cells compactAoi will list in a query. Each costs about 20 bytes of
+ * SQL, so this keeps a query under nginx's default 1 MB request body.
+ */
+export const MAX_COMPACT_CELLS = 30000;
+
+/**
+ * SQL for the AOI's cells listed rather than filled, { sql, sql10 }, so a
+ * page fills a polygon once instead of in every query. One query fills it
+ * and compacts the cells (h3_compact_cells: whole blocks of children become
+ * their parent, exactly); the returned SQL lists the compacted cells and
+ * expands them back to their children. On the 8.4 Mha Central California task-force boundary,
+ * 5,216,095 resolution-10 cells compact to 7,111, 135 kB of SQL against the
+ * 400 kB of the polygons, and expanding them took 0.19 s against 6.75 s to
+ * fill (DuckDB 2.0.1, locally). Returns null, keeping the fill, when the list
+ * would pass MAX_COMPACT_CELLS.
+ */
+export async function compactAoi(client, aoi) {
+    const res = aoi.sql10 ? 10 : 8;
+    const rows = await client.query(`SELECT c::VARCHAR AS c FROM (SELECT unnest(h3_compact_cells(list(${res === 10 ? 'h10' : 'h8'}))) AS c FROM (${res === 10 ? aoi.sql10 : aoi.sql}))`);
+    if (!rows.length || rows.length > MAX_COMPACT_CELLS) return null;
+    const ids = rows.map(r => String(r.c));
+    if (!ids.every(c => /^\d+$/.test(c))) throw new Error('compactAoi: the server returned a cell that is not an H3 index');
+    const cells = `SELECT unnest(h3_cell_to_children(p, ${res})) AS c FROM (SELECT unnest([${ids.join(', ')}]::UBIGINT[]) AS p)`;
+    // compacted cells do not overlap, so their children need no DISTINCT
+    if (res === 8) return { sql: `SELECT h3_cell_to_parent(c, 0) AS h0, c AS h8 FROM (${cells})` };
+    const sql10 = `SELECT h3_cell_to_parent(c, 0) AS h0, h3_cell_to_parent(c, 8) AS h8, c AS h10 FROM (${cells})`;
+    return { sql10, sql: `SELECT DISTINCT h0, h8 FROM (${sql10})` };
+}
+
+const withPrepare = aoi => ({ ...aoi, prepare: compactAoi });
 
 function hash(s) {
     let h = 0;
