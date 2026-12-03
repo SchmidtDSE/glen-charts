@@ -77,6 +77,11 @@ export async function loadConfig(base = '.', fetchText = defaultFetchText, { the
         theme.sql = {};
         await Promise.all(Object.entries(theme.queries).map(async ([name, q]) => {
             theme.sql[name] = await fetchText(`${dir}/${q.file}`);
+            // with "live_results", the all-areas SQL is kept so a missing results file can run live
+            if (app.live_results && allFile(q)) {
+                theme.allSql ??= {};
+                theme.allSql[name] = await fetchText(`${dir}/${allFile(q)}`);
+            }
         }));
         themes.push(theme);
     }
@@ -659,19 +664,40 @@ export class Engine {
     async precomputed(theme, queryName, aoi) {
         if (aoi.kind === 'state') return this.statewideRows(theme, queryName, aoi.params || {});
         if (!aoi.id || !aoi.kind || aoi.kind === 'polygon') return null;
-        const byId = await this.allResults(theme, queryName, aoi);
+        // a profile runs its one-area query live rather than every area's
+        const byId = await this.allResults(theme, queryName, aoi, { live: false });
         const hit = byId?.[aoi.id] ?? byId?.[String(Number(aoi.id))];
         if (hit) return hit;          // an id missing from the file runs live
         const area = await this.areaFile(aoi);
         return area?.results?.[theme.id]?.[queryName] ?? null;
     }
 
-    /** {id: rows} for every area of the AOI's kind and params, when the query has an "all" file and it was precomputed. */
-    allResults(theme, queryName, aoi) {
+    /**
+     * {id: rows} for every area of the AOI's kind and params, when the query has an
+     * "all" file and it was precomputed. With app "live_results": true, a missing
+     * file runs the "all" SQL through the query server instead, as `precompute
+     * results` would, once per page; null if that fails too. `live: false` reads the file only.
+     */
+    allResults(theme, queryName, aoi, { live = true } = {}) {
         if (!allFile(theme.queries[queryName])) return Promise.resolve(null);
         const pk = queryParamKey(this.config.app, theme.queries[queryName], aoi.params || {});
         const name = `${aoi.kind}${pk ? '-' + pk : ''}`;
-        return this._json(`results|${theme.id}|${queryName}|${name}`, `${this.dataBase}/data/results/${theme.id}/${queryName}/${name}.json`);
+        const pre = this._json(`results|${theme.id}|${queryName}|${name}`, `${this.dataBase}/data/results/${theme.id}/${queryName}/${name}.json`);
+        const sql = theme.allSql?.[queryName];
+        if (!live || !this.config.app.live_results || !sql || !aoi.kind) return pre;
+        const key = `live-results|${theme.id}|${queryName}|${name}`;
+        if (!this.cache.has(key)) {
+            this.cache.set(key, pre.then(async byId => {
+                if (byId) return byId;
+                const toks = { ...paramTokens(this.config.app, aoi.params || {}), KIND: aoi.kind };
+                const jur = (this.config.app.jurisdictions || []).find(j => j.id === aoi.kind);
+                if (/\{\{CELLS10\}\}/.test(sql)) { if (!jur?.cells10) return null; toks.CELLS10 = jur.cells10; }
+                const out = {};
+                for (const { id, ...row } of await this.client.query(expand(sql, toks))) (out[id] ??= []).push(row);
+                return out;
+            }).catch(err => { console.warn(`Live results for ${theme.id}.${queryName}: ${err.message}`); return null; }));
+        }
+        return this.cache.get(key);
     }
 
     /** The per-area file (data/areas/...), or null. */

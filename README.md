@@ -4,7 +4,7 @@ A library for small, static web apps that profile an area: pick a place, or a wh
 
 An app is configuration: `config/app.json`, one folder per theme with its SQL, and precomputed `data/`. The library supplies the page layout, the map, the query engine (MCP server or DuckDB-wasm in the browser), the charts, the report export with runnable code and data citations, and a precompute CLI.
 
-Status: **0.24.0**. Extracted from [tpl-cities](https://github.com/boettiger-lab/tpl-cities) and the [ca-30x30 Assessment Explorer](https://github.com/boettiger-lab/ca-30x30/tree/main/assessment). Both run on it; see [DESIGN.md](DESIGN.md) for the plan. `example/` is a complete minimal app.
+Status: **0.25.0**. Extracted from [tpl-cities](https://github.com/boettiger-lab/tpl-cities) and the [ca-30x30 Assessment Explorer](https://github.com/boettiger-lab/ca-30x30/tree/main/assessment). Both run on it; see [DESIGN.md](DESIGN.md) for the plan. `example/` is a complete minimal app.
 
 ## An app in four files
 
@@ -62,6 +62,7 @@ The page's own stylesheet can override the palette tokens on `:root` (see the to
 | `report` | the printable report's cover and citation; see [Report](#report) |
 | `extensions` | path of the app's extension module, for the precompute CLI |
 | `data_base` | folder holding `data/`, when a site variant shares another's |
+| `live_results` | `true` runs a query's `all` SQL through the query server when its `precompute results` file is missing, once per page, so the leaderboard and percentile strips work with no precompute. A profile still runs its one-area query. Suits a few thousand areas on a private server; precompute for a large or public app |
 | `pages` | extra tabs that show an HTML file, e.g. an About page: `[{ "id": "about", "label": "About", "file": "config/about.html", "full": true, "sources": true }]`. `full` hides the map and gives the panel the whole width; `sources` appends the citations of every dataset the app queries, from `data/sources.json` (`precompute sources`). The tab is kept in the link (`?view=about`) |
 | `chat` | an optional assistant; see [Chat](#chat). Without this block no LLM code loads |
 | `overlays` | map layers under the boundaries, as the extension `overlays` (below) with a declared popup; `"tiles"` (an XYZ raster URL, such as a TiTiler COG endpoint) instead of `url` and `source_layer` draws a raster layer, at 75% opacity unless `paint` sets `raster-opacity`; `"toggle": "Label"` adds a switch in the map legend: `popup_title` (a property) and `popup_fields` (`["Country", ["Area (ha)", "Area"]]`); `"visible": false` starts the layer switched off; `"above": true` draws it over the boundaries (and leaderboard colours) instead of under them; `"popup_priority": true` shows its popup rather than the area's wherever one of its features is under the pointer, for features that lie inside areas such as project footprints (without it the area's popup wins); a click still selects the area underneath; `"param_filters"` shows only the features that match the current settings (see [Overlay filters](#overlay-filters)) |
