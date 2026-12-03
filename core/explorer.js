@@ -247,14 +247,22 @@ class Explorer {
         });
         this.overlays = [...(this.config.app.overlays || []).map(fromConfig), ...this.ext.overlays];
         this.syncOverlayFilters();
+        let group = null;
         for (const o of this.overlays) {
             this.mapView.addOverlay(o).then(() => { if (o.visible === false) this.mapView.setOverlayVisible(o.id, false); });
             if (o.legend || o.toggle) {
+                // "group" puts a heading over the overlays that share it, in the order given
+                if (o.group && o.group !== group) parts.push(`<div class="ov-group">${escapeHtml(o.group)}</div>`);
+                group = o.group || group;
                 parts.push(`<div class="ov" data-ov="${escapeHtml(o.id)}">${o.legend || ''}<div class="ov-filter" hidden></div>${o.toggle ? `<label class="lg-toggle"><input type="checkbox"${o.visible === false ? '' : ' checked'}> ${escapeHtml(o.toggle)}</label>` : ''}</div>`);
             }
         }
         if (!parts.length) return;
-        box.innerHTML = parts.join('');
+        // many switches fold into a "Layers" box (app.overlays_label renames it)
+        const toggles = this.overlays.filter(o => o.toggle).length;
+        box.innerHTML = toggles > 4
+            ? `<details class="ov-box"${this.config.app.overlays_open === false ? '' : ' open'}><summary>${escapeHtml(this.config.app.overlays_label || 'Layers')}</summary><div class="ov-list">${parts.join('')}</div></details>`
+            : parts.join('');
         box.hidden = false;
         this.syncOverlayFilters();
         box.querySelectorAll('.ov').forEach(d => {
@@ -995,7 +1003,7 @@ class Explorer {
             this.$('#map-chips').hidden = true;
             if (!this.lb) {
                 this.lb = new Leaderboard(this.$('#report'), {
-                    engine: this.engine, spec, jur,
+                    engine: this.engine, spec, jur, mapView: this.mapView,
                     onShow: f => {
                         const bbox = ['xmin', 'ymin', 'xmax', 'ymax'].map(k => Number(f[k]));
                         this.mapView.select(f.id, bbox);

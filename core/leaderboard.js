@@ -34,8 +34,27 @@
  *     "overall": { "label": "Overall", "note": "…" },
  *     "scope": { "theme": "priority", "query": "priority", "field": "priority_share", "min": 0.5,
  *                "detail_field"?, "label": "Priority countries", "global_label": "Global", "column"?: "Priority", "note"? },
- *     "map": { "label": "Overall score", "ramp": [colours] }
+ *     "map": { "label": "Overall score", "ramp": [colours] },
+ *     "filter": { "theme": "parcel", "query": "facts",  one precomputed row per area holding the fields
+ *                 "fields": [{ "field": "herd_max", "label": "Share of a herd", "format"?: "num1", "unit"?: "%" },
+ *                            { "field": "county", "label": "County", "type": "text", "options"?: [...] }],
+ *                 "presets": [{ "id": "corridors", "label": "Corridors", "description"?: "…",
+ *                               "groups": [[["gcrp", "<", 5]], [["herd_max", ">=", 10], ["winter_max", ">=", 50]]] }],
+ *                 "default"?: "<preset id>", "label"?: "Filters", "note"?: "…" }
  *   }
+ *
+ * The filter (core/filter.js) is a list of groups that must all hold; a group
+ * holds when any one of its conditions does. Areas that fail it leave the view
+ * like areas outside the scope, so percentiles are recomputed among the areas
+ * that pass. Presets fill the builder with a ready-made filter that the reader
+ * can then edit. A drawn area has no field values and is not filtered.
+ *
+ * With a filter (or "area_filter": true), the reader may also draw an area on
+ * the map or upload GeoJSON polygons: only areas whose point lies inside are
+ * ranked. The point is the list row's x and y when the list query returns
+ * them (an interior point), else the middle of its box. The area is tested in
+ * the browser and is not kept in the link. A numeric field takes "scale": "log"
+ * for a slider that spreads skewed values such as costs.
  *
  * Reader changes are kept as a compact string (see stateString) that the
  * explorer puts in the URL, so a re-weighted view is a shareable link.
@@ -43,6 +62,7 @@
 
 import { fmt, escapeHtml, isMissing, ordinal } from './format.js';
 import { hover } from './charts.js';
+import * as F from './filter.js';
 
 const MAX_W = 3;
 
@@ -86,6 +106,7 @@ export class Leaderboard {
         const s = this.state;
         const parts = [];
         if (s.scope !== d.scope) parts.push(`scope=${s.scope}`);
+        if (!F.sameFilter(s.filter, d.filter)) parts.push(`filter=${F.toString(s.filter)}`);
         for (const [t, w] of Object.entries(s.pillars)) if (w !== d.pillars[t]) parts.push(`${t}=${w}`);
         for (const [k, v] of Object.entries(s.vars)) {
             const dv = d.vars[k] || { w: 1, rev: false };
@@ -95,7 +116,9 @@ export class Leaderboard {
     }
 
     setStateString(str) {
+        const area = this.state?.area;
         this.state = parseState(this.spec, str);
+        if (area) this.state.area = area;
         if (this.data) for (const [k, v] of Object.entries(fillVars(this.data, this.spec))) this.state.vars[k] ??= v;
     }
 
@@ -174,7 +197,7 @@ export class Leaderboard {
                 inView: this.state.scope !== 'priority' || !this.spec.scope || this.drawn.inScope,
             };
         }
-        const def = score(this.data, { ...defaultState(this.spec), scope: this.state.scope, vars: fillVars(this.data, this.spec) }, this.spec);
+        const def = score(this.data, { ...defaultState(this.spec), scope: this.state.scope, filter: this.state.filter, area: this.state.area, vars: fillVars(this.data, this.spec) }, this.spec);
         const defRank = new Map(def.rows.map(r => [r.id, r.rank]));
         for (const r of cur.rows) {
             const d = defRank.get(r.id);
@@ -202,6 +225,7 @@ export class Leaderboard {
             </div>
             ${spec.intro ? `<div class="lb-intro">${spec.intro}</div>` : ''}
             <div class="lb-scope"></div>
+            ${spec.filter || spec.area_filter ? `<details class="card lb-filter" open><summary>${escapeHtml(spec.filter?.label || 'Filters')}<span class="lb-filter-count"></span></summary><div class="lb-area"></div><div class="lb-filter-body"></div></details>` : ''}
             <details class="card lb-scoring" open><summary>Scoring</summary><div class="lb-scoring-body"></div></details>
             <div class="card lb-card"><div class="skeleton" style="height:240px"></div></div>`;
         this.el.querySelector('#copy-link').onclick = async () => {
@@ -212,6 +236,8 @@ export class Leaderboard {
 
     renderBody() {
         this.renderScope();
+        this.renderArea();
+        this.renderFilter();
         this.renderScoring();
         this.renderTable();
     }
@@ -230,6 +256,197 @@ export class Leaderboard {
         box.querySelectorAll('button').forEach(b => {
             b.onclick = () => { this.state.scope = b.dataset.scope; this.changed(); this.renderScope(); };
         });
+    }
+
+    /** What an area out of view is out of: the scope's label in a scope view, else "current". */
+    outLabel() {
+        return this.state.scope === 'priority' && this.spec.scope?.label && !this.state.filter?.length ? this.spec.scope.label : 'current';
+    }
+
+    /* ----------------------------------------------------------- filter */
+
+    /* ------------------------------------------------------------- area */
+
+    renderArea() {
+        const box = this.el.querySelector('.lb-area');
+        if (!box) return;
+        const mv = this.ctx.mapView;
+        const peers = this.jur.peer_label || this.jur.label.toLowerCase();
+        const a = this.state.area;
+        box.innerHTML = `
+            <div class="lb-area-row">
+                <span class="lb-presets-label">Area</span>
+                <button type="button" class="ghost-btn lb-area-draw" ${mv ? '' : 'disabled'}>Draw an area</button>
+                <label class="ghost-btn lb-area-upload">Upload GeoJSON<input type="file" accept=".geojson,.json,application/geo+json,application/json" hidden></label>
+                ${a ? `<button type="button" class="ghost-btn lb-area-clear">Clear the area</button>` : ''}
+            </div>
+            <p class="tile-note lb-area-note">${a ? `Only ${escapeHtml(peers)} inside ${escapeHtml(a.label)} are ranked.${a.note ? ' ' + escapeHtml(a.note) : ''}` : `Without an area, all ${escapeHtml(peers)} are ranked. Draw on the map (click to add points, double-click to finish) or upload polygons.`}</p>`;
+        const set = (geoms, label, note = '') => {
+            this.state.area = geoms ? { geoms, label, note } : null;
+            this.showArea();
+            this.renderArea();
+            this.changed();
+        };
+        box.querySelector('.lb-area-draw').onclick = async () => {
+            const { DrawTool } = await import('../sources/draw.js');
+            this.drawTool?.cancel();
+            this.drawTool = new DrawTool(mv, { onDone: g => set([g], 'the drawn area') });
+            box.querySelector('.lb-area-note').textContent = 'Click on the map to add points; double-click or click the first point to finish. Escape cancels.';
+            this.drawTool.start();
+        };
+        box.querySelector('.lb-area-upload input').onchange = async e => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            try {
+                const { readGeoJsonUpload } = await import('../sources/draw.js');
+                const { geoms, note } = await readGeoJsonUpload(file);
+                set(geoms, file.name, note || '');
+            } catch (err) {
+                box.querySelector('.lb-area-note').textContent = `Could not read ${file.name}: ${err.message}`;
+            }
+        };
+        const clear = box.querySelector('.lb-area-clear');
+        if (clear) clear.onclick = () => set(null);
+    }
+
+    /** Outline the area on the map (its own source, apart from the profile's drawn areas) and fit to it. */
+    showArea() {
+        const m = this.ctx.mapView?.map;
+        if (!m) return;
+        const geoms = this.state.area?.geoms || [];
+        const fc = { type: 'FeatureCollection', features: geoms.map(g => ({ type: 'Feature', properties: {}, geometry: g })) };
+        if (m.getSource('lb-area')) m.getSource('lb-area').setData(fc);
+        else {
+            m.addSource('lb-area', { type: 'geojson', data: fc });
+            m.addLayer({ id: 'lb-area-line', type: 'line', source: 'lb-area', paint: { 'line-color': '#111', 'line-width': 2.5, 'line-dasharray': [3, 1.5] } });
+        }
+        if (!geoms.length) return;
+        const b = new maplibregl.LngLatBounds();
+        const walk = c => (typeof c[0] === 'number' ? b.extend(c) : c.forEach(walk));
+        geoms.forEach(g => walk(g.coordinates));
+        if (!b.isEmpty()) m.fitBounds(b, { padding: 50, duration: 700, maxZoom: 13 });
+    }
+
+    renderFilter() {
+        const fl = this.spec.filter;
+        const body = this.el.querySelector('.lb-filter-body');
+        if (!fl || !body) return;
+        const fields = this.data.filterFields;
+        if (!fields?.length) { body.innerHTML = ''; return; }
+        if (this.data.filterMissing) { body.innerHTML = `<p class="err">The filter's fields are not precomputed at this setting.</p>`; return; }
+        const byId = new Map(fields.map(f => [f.field, f]));
+        const groups = this.state.filter;
+        const fieldSelect = c => `<select class="lb-f" aria-label="Field">${fields.map(f => `<option value="${escapeHtml(f.field)}" ${f.field === c.f ? 'selected' : ''}>${escapeHtml(f.label)}</option>`).join('')}</select>`;
+        const cond = (c, gi, ci) => {
+            const fd = byId.get(c.f);
+            const text = fd?.type === 'text';
+            const ops = text ? F.TEXT_OPS : F.NUM_OPS;
+            const range = !text && fd?.min !== null && fd?.min !== undefined ? `From ${fmt(fd.min, fd.format || 'num')} to ${fmt(fd.max, fd.format || 'num')}${fd.unit ? ' ' + fd.unit : ''}` : '';
+            const value = text
+                ? `<span class="lb-opts">${fd.options.map(o => `<label class="lb-opt"><input type="checkbox" value="${escapeHtml(o)}" ${c.v.includes(o) ? 'checked' : ''}>${escapeHtml(o)}</label>`).join('')}</span>`
+                : `${fd?.min !== null && fd?.min !== undefined && fd.max > fd.min ? `<input type="range" class="lb-s" min="0" max="1000" step="1" value="${F.toSlider(Number(c.v), fd)}" aria-label="${escapeHtml(fd.label)}" title="${escapeHtml(range)}">` : ''}<input type="number" class="lb-v" step="any" value="${escapeHtml(String(c.v))}" aria-label="Value" title="${escapeHtml(range)}">${fd?.unit ? `<span class="lb-unit">${escapeHtml(fd.unit)}</span>` : ''}`;
+            return `<div class="lb-cond" data-g="${gi}" data-c="${ci}">
+                <span class="lb-join">${ci ? 'or' : ''}</span>
+                ${fieldSelect(c)}
+                <select class="lb-op" aria-label="Test">${Object.entries(ops).map(([k, t]) => `<option value="${k}" ${k === c.op ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}</select>
+                ${value}
+                <button type="button" class="lb-x" title="Remove this condition" aria-label="Remove this condition">×</button>
+            </div>`;
+        };
+        body.innerHTML = `
+            <p class="tile-note">${escapeHtml(fl.note || 'An area is ranked when every group of conditions holds. A group holds when any one of its conditions does.')}</p>
+            ${(fl.presets || []).length ? `<div class="lb-presets"><span class="lb-presets-label">Presets</span>
+                ${fl.presets.map(p => `<button type="button" class="ghost-btn lb-preset" data-preset="${escapeHtml(p.id)}" title="${escapeHtml(p.description || '')}">${escapeHtml(p.label)}</button>`).join('')}
+                <button type="button" class="ghost-btn lb-preset" data-preset="">None</button></div>` : ''}
+            ${groups.map((g, gi) => `
+                ${gi ? '<div class="lb-and">and</div>' : ''}
+                <div class="lb-group">${g.map((c, ci) => cond(c, gi, ci)).join('')}
+                    <button type="button" class="lb-add-or" data-g="${gi}">Add an alternative</button>
+                </div>`).join('')}
+            <div class="lb-filter-foot"><button type="button" class="ghost-btn lb-add-and">${groups.length ? 'Add a condition' : 'Add a condition'}</button></div>`;
+        this.updateFilterStatus();
+
+        const condOf = el => { const d = el.closest('.lb-cond').dataset; return [Number(d.g), Number(d.c)]; };
+        const fresh = f => {
+            const fd = byId.get(f) || fields[0];
+            return fd.type === 'text' ? { f: fd.field, op: 'in', v: [...fd.options] } : { f: fd.field, op: 'ge', v: fd.default ?? 0 };
+        };
+        const structural = () => { this.renderFilter(); this.changed(); };
+        body.querySelectorAll('.lb-preset').forEach(b => {
+            b.onclick = () => {
+                const p = (fl.presets || []).find(x => x.id === b.dataset.preset);
+                this.state.filter = p ? F.fromConfig(p.groups, fields) : [];
+                structural();
+            };
+        });
+        body.querySelector('.lb-add-and').onclick = () => { this.state.filter = [...groups, [fresh(fields[0].field)]]; structural(); };
+        body.querySelectorAll('.lb-add-or').forEach(b => { b.onclick = () => { groups[Number(b.dataset.g)].push(fresh(fields[0].field)); structural(); }; });
+        body.querySelectorAll('.lb-x').forEach(b => {
+            b.onclick = () => {
+                const [gi, ci] = condOf(b);
+                groups[gi].splice(ci, 1);
+                this.state.filter = groups.filter(g => g.length);
+                structural();
+            };
+        });
+        body.querySelectorAll('.lb-f').forEach(sel => { sel.onchange = () => { const [gi, ci] = condOf(sel); groups[gi][ci] = fresh(sel.value); structural(); }; });
+        body.querySelectorAll('.lb-op').forEach(sel => { sel.onchange = () => { const [gi, ci] = condOf(sel); groups[gi][ci].op = sel.value; this.changed(); }; });
+        body.querySelectorAll('.lb-opts input').forEach(cb => {
+            cb.onchange = () => {
+                const [gi, ci] = condOf(cb);
+                groups[gi][ci].v = [...cb.closest('.lb-opts').querySelectorAll('input:checked')].map(x => x.value);
+                this.changed();
+            };
+        });
+        body.querySelectorAll('.lb-v').forEach(inp => {
+            let t = null;
+            inp.oninput = () => {
+                clearTimeout(t);
+                t = setTimeout(() => {
+                    const n = Number(inp.value);
+                    if (inp.value === '' || !Number.isFinite(n)) return;
+                    const [gi, ci] = condOf(inp);
+                    groups[gi][ci].v = n;
+                    const sl = inp.parentElement.querySelector('.lb-s');
+                    if (sl) sl.value = F.toSlider(n, byId.get(groups[gi][ci].f));
+                    this.changed();
+                }, 300);
+            };
+        });
+        body.querySelectorAll('.lb-s').forEach(sl => {
+            let t = null;
+            sl.oninput = () => {
+                const [gi, ci] = condOf(sl);
+                const c = groups[gi][ci];
+                c.v = F.fromSlider(Number(sl.value), byId.get(c.f));
+                sl.parentElement.querySelector('.lb-v').value = c.v;
+                clearTimeout(t);
+                t = setTimeout(() => this.changed(), 120);
+            };
+        });
+    }
+
+    /** The count of areas that pass, and which preset (if any) the filter matches. */
+    updateFilterStatus() {
+        const fl = this.spec.filter || {};
+        if (!this.data || !(this.spec.filter || this.spec.area_filter)) return;
+        const n = this.result?.inView ?? '';
+        const all = this.data.rows.length;
+        const peers = this.jur.peer_label || this.jur.label.toLowerCase();
+        const c = this.el.querySelector('.lb-filter-count');
+        if (c) c.textContent = this.state.filter.length || this.state.area ? ` · ${n} of ${all} ${peers}` : ` · all ${all} ${peers}`;
+        this.el.querySelectorAll('.lb-preset').forEach(b => {
+            const p = (fl.presets || []).find(x => x.id === b.dataset.preset);
+            const on = p ? F.sameFilter(F.fromConfig(p.groups, this.data.filterFields || []), this.state.filter) : !this.state.filter.length;
+            b.setAttribute('aria-pressed', String(on));
+        });
+    }
+
+    /** The filter in words, for the CSV header. */
+    filterText() {
+        const area = this.state.area ? `inside ${this.state.area.label}` : '';
+        if (!this.spec.filter || !this.state.filter?.length) return area;
+        return (area ? area + '; and ' : '') + F.describe(this.state.filter, this.data?.filterFields || this.spec.filter.fields, (v, fd) => fmt(v, fd.format || 'num') + (fd.unit ? ' ' + fd.unit : ''));
     }
 
     renderScoring() {
@@ -254,7 +471,7 @@ export class Leaderboard {
                         }).join('')}
                     </div>
                 </div>`).join('')}
-            <div class="lb-scoring-foot"><button type="button" class="ghost-btn" id="lb-reset" ${this.stateString().replace(/(^|;)scope=\w+/, '') ? '' : 'disabled'}>Reset scoring</button></div>`;
+            <div class="lb-scoring-foot"><button type="button" class="ghost-btn" id="lb-reset" ${scoringOnly(this.stateString()) ? '' : 'disabled'}>Reset scoring</button></div>`;
         body.querySelectorAll('.lb-expand').forEach(b => {
             b.onclick = () => {
                 const open = b.getAttribute('aria-expanded') !== 'true';
@@ -291,9 +508,9 @@ export class Leaderboard {
             b.onclick = () => { const v = s.vars[b.dataset.rev]; v.rev = !v.rev; this.changed(); this.rerenderScoringKeepOpen(); };
         });
         body.querySelector('#lb-reset').onclick = () => {
-            const scope = s.scope;
+            const { scope, filter, area } = s;
             this.state = defaultState(this.spec);
-            this.state.scope = scope;
+            Object.assign(this.state, { scope, filter, area });
             this.state.vars = fillVars(this.data, this.spec);
             this.changed();
             this.renderScoring();
@@ -309,7 +526,8 @@ export class Leaderboard {
     changed() {
         this.renderTable();
         const reset = this.el.querySelector('#lb-reset');
-        if (reset) reset.disabled = !this.stateString().replace(/(^|;)scope=\w+/, '');
+        if (reset) reset.disabled = !scoringOnly(this.stateString());
+        this.updateFilterStatus();
         this.ctx.onChange?.();
     }
 
@@ -317,6 +535,7 @@ export class Leaderboard {
         const card = this.el.querySelector('.lb-card');
         const { spec, jur } = this;
         const res = this.result = this.compute();
+        this.updateFilterStatus();
         const rows = res.rows;
         const pillars = this.data.pillars;
         const sc = spec.scope;
@@ -442,7 +661,7 @@ export class Leaderboard {
         const tr = this.focusId && tbody.querySelector(`tr[data-id="${CSS.escape(this.focusId)}"]`);
         if (!tr) {
             const r = this.byId?.get(this.focusId);
-            if (r && !r.inView) this.flashNote(`${r.name} is not in the ${this.spec.scope?.label || 'current'} list.`);
+            if (r && !r.inView) this.flashNote(`${r.name} is not in the ${this.outLabel()} list.`);
             else if (r && this.q) { this.q = ''; this.el.querySelector('.lb-search').value = ''; this.drawRows(); return this.focus(id, { scroll }); }
             return;
         }
@@ -459,7 +678,7 @@ export class Leaderboard {
     popupFor(id) {
         const r = this.byId?.get(String(Number.isFinite(Number(id)) ? Number(id) : id));
         if (!r) return '';
-        if (!r.inView) return `<br><span style="opacity:.7">Not in the ${escapeHtml(this.spec.scope?.label || 'current')} list</span>`;
+        if (!r.inView) return `<br><span style="opacity:.7">Not in the ${escapeHtml(this.outLabel())} list</span>`;
         return `<br>${escapeHtml(this.spec.overall?.label || 'Overall')} ${fmt(r.overall, 'num1')} · #${r.rank} of ${this.result.ranked}`;
     }
 }
@@ -472,6 +691,7 @@ export function parseState(spec, str) {
     for (const part of String(str || '').split(';').filter(Boolean)) {
         const [k, v] = part.split('=');
         if (k === 'scope') { if (v === 'priority' || v === 'global') state.scope = v; continue; }
+        if (k === 'filter') { state.filter = F.fromString(v || '', spec.filter?.fields); continue; }
         const n = Number(v);
         if (!Number.isFinite(n)) continue;
         if (k.includes('.')) state.vars[k] = { w: clampW(Math.abs(n)), rev: v.startsWith('-') };
@@ -486,8 +706,13 @@ export function defaultState(spec) {
         pillars[p.theme] = clampW(p.weight ?? 1);
         for (const [v, o] of Object.entries(p.variables || {})) vars[`${p.theme}.${v}`] = { w: clampW(o.weight ?? 1), rev: !!o.reverse };
     }
-    return { scope: 'global', pillars, vars };
+    const fl = spec.filter;
+    const preset = fl?.default && (fl.presets || []).find(p => p.id === fl.default);
+    return { scope: 'global', pillars, vars, filter: preset ? F.fromConfig(preset.groups, fl.fields) : [], area: null };
 }
+
+/** A state string without its scope and filter parts: what Reset scoring resets. */
+const scoringOnly = str => str.split(';').filter(p => p && !/^(scope|filter)=/.test(p)).join(';');
 
 function defaultVar(spec, theme, variable) {
     const o = spec.pillars?.find(p => p.theme === theme)?.variables?.[variable] || {};
@@ -510,9 +735,13 @@ export async function loadData(engine, spec, jur, params) {
     });
     const sc = spec.scope;
     const scTheme = sc && themes[sc.theme];
-    const [list, scopeRes, ...results] = await Promise.all([
+    const fl = spec.filter;
+    const flTheme = fl && themes[fl.theme];
+    if (fl && !flTheme) throw new Error(`Leaderboard filter: unknown theme "${fl.theme}"`);
+    const [list, scopeRes, filterRes, ...results] = await Promise.all([
         engine.listFeatures(jur, params),
         scTheme ? engine.allResults(scTheme, sc.query || Object.keys(scTheme.queries)[0], aoi) : null,
+        flTheme ? engine.allResults(flTheme, fl.query || Object.keys(flTheme.queries)[0], aoi) : null,
         ...pillarSpecs.map(p => engine.allResults(p.theme, p.query, aoi)),
     ]);
     const missing = pillarSpecs.filter((p, i) => !results[i]).map(p => p.label || p.theme.label);
@@ -534,14 +763,29 @@ export async function loadData(engine, spec, jur, params) {
         for (const p of pillars) for (const r of get(p.byId, id) || []) vals[`${p.theme.id}.${r.variable}`] = isMissing(r.value) ? null : Number(r.value);
         const s = sc ? get(scopeRes, id)?.[0] : null;
         const share = s && !isMissing(s[sc.field]) ? Number(s[sc.field]) : null;
-        return { id, name: f.name, feature: f, vals, share, detail: s && sc.detail_field ? s[sc.detail_field] : null, inScope: share !== null && share >= (sc?.min ?? 0.5) };
+        const row = { id, name: f.name, feature: f, vals, share, detail: s && sc.detail_field ? s[sc.detail_field] : null, inScope: share !== null && share >= (sc?.min ?? 0.5) };
+        if (fl) row.facts = get(filterRes, id)?.[0] || {};
+        row.pt = F.pointOf(f);
+        return row;
     }).filter(r => Object.values(r.vals).some(v => v !== null));
-    return { pillars, rows, missing, scopeMissing: !!sc && !scopeRes };
+    return { pillars, rows, missing, scopeMissing: !!sc && !scopeRes, filterFields: fl ? filterFields(fl, rows) : [], filterMissing: !!fl && !filterRes };
+}
+
+/** The filter's fields with what the builder needs: a text field's options, a numeric field's range. */
+export function filterFields(fl, rows) {
+    return (fl.fields || []).map(f => {
+        const vals = rows.map(r => r.facts?.[f.field]).filter(v => v !== null && v !== undefined && v !== '');
+        if (f.type === 'text') return { ...f, options: f.options || [...new Set(vals.map(String))].sort((a, b) => a.localeCompare(b)) };
+        const nums = vals.map(Number).filter(Number.isFinite);
+        return { ...f, min: nums.length ? Math.min(...nums) : null, max: nums.length ? Math.max(...nums) : null };
+    });
 }
 
 /** Score every row under `state`; returns { rows, inView, ranked } with rows carrying pillars, overall, rank. */
 export function score(data, state, spec) {
-    const inView = r => state.scope !== 'priority' || r.inScope;
+    // rows without field values (a drawn area) are not filtered
+    const inView = r => (state.scope !== 'priority' || r.inScope) && (r.facts === undefined || F.passes(state.filter, r.facts))
+        && (!state.area || r.pt === undefined || F.inArea(state.area.geoms, r.pt));
     const view = data.rows.filter(inView);
     const out = data.rows.map(r => ({ ...r, inView: inView(r), pillars: {}, pct: {}, overall: null, rank: null, partial: false }));
     const byId = new Map(out.map(r => [r.id, r]));
@@ -803,7 +1047,8 @@ function downloadCsv(lb) {
         ...pillars.map(p => round1(r.pillars[p.theme.id])), ...(sc ? [r.share ?? '', r.detail ?? ''] : [])])];
     const st = lb.stateString();
     const d = lb.result.drawn;
-    const meta = `# ${lb.paramNote || ''}${st ? ` · scoring: ${st}` : ' · default scoring'}` +
+    const ft = lb.filterText();
+    const meta = `# ${lb.paramNote || ''}${st ? ` · scoring: ${st}` : ' · default scoring'}${ft ? `\n# filter: ${ft}` : ''}` +
         (d?.inView && d.rank ? `\n# drawn area "${String(d.name).replace(/\n/g, ' ')}" (not a row): would rank ${d.rank} of ${d.of}, overall ${round1(d.overall)}` : '');
     const blob = new Blob([meta + '\n' + lines.map(l => l.map(q).join(',')).join('\n') + '\n'], { type: 'text/csv' });
     const a = document.createElement('a');
@@ -823,7 +1068,32 @@ export const leaderboardCss = `
 .lb-scope { margin: 0 0 10px; }
 .lb-scope small { opacity: .7; font-variant-numeric: tabular-nums; margin-left: 3px; }
 .lb-scope .tile-note { margin-top: 6px; }
-.lb-scoring { padding: 8px 14px; }
+.lb-scoring, .lb-filter { padding: 8px 14px; }
+.lb-filter > summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.lb-filter-count { font-weight: 400; color: var(--text-2); font-size: 13px; }
+.lb-filter-body > .tile-note { margin: 4px 0 8px; }
+.lb-presets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.lb-presets-label { font-size: 12px; color: var(--text-3); margin-right: 2px; }
+.lb-preset { font-size: 12.5px; padding: 3px 9px; }
+.lb-preset[aria-pressed="true"] { background: var(--primary); color: var(--on-primary, #fff); border-color: var(--primary); }
+.lb-group { border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 8px; }
+.lb-and { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); margin: 4px 0 4px 8px; }
+.lb-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 0; font-size: 12.5px; }
+.lb-join { width: 1.6em; color: var(--text-3); font-size: 11.5px; }
+.lb-cond select, .lb-cond input[type=number] { font: inherit; font-size: 12.5px; padding: 3px 5px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--card-bg); color: var(--text); }
+.lb-cond select.lb-f { max-width: 270px; }
+.lb-cond input[type=number] { width: 6.5em; }
+.lb-unit { color: var(--text-3); }
+.lb-opts { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; }
+.lb-opt { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.lb-x { border: 0; background: none; cursor: pointer; color: var(--text-3); font-size: 16px; line-height: 1; padding: 0 4px; margin-left: auto; }
+.lb-x:hover { color: var(--danger, #b3261e); }
+.lb-add-or { border: 0; background: none; padding: 2px 0 0 calc(1.6em + 6px); font: inherit; font-size: 12px; color: var(--primary); cursor: pointer; text-decoration: underline; }
+.lb-filter-foot { margin-top: 8px; }
+.lb-area-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 2px; }
+.lb-area-row .ghost-btn { font-size: 12.5px; padding: 3px 9px; cursor: pointer; }
+.lb-area-note { margin: 2px 0 8px; }
+.lb-s { width: 120px; accent-color: var(--primary); }
 .lb-scoring > summary { cursor: pointer; font-weight: 600; font-size: 14px; }
 .lb-scoring-body > .tile-note { margin: 4px 0 8px; }
 .lb-pillar { border-top: 1px solid var(--line); padding: 5px 0; }

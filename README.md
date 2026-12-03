@@ -4,7 +4,7 @@ A library for small, static web apps that profile an area: pick a place, or a wh
 
 An app is configuration: `config/app.json`, one folder per theme with its SQL, and precomputed `data/`. The library supplies the page layout, the map, the query engine (MCP server or DuckDB-wasm in the browser), the charts, the report export with runnable code and data citations, and a precompute CLI.
 
-Status: **0.12.0**. Extracted from [tpl-cities](https://github.com/boettiger-lab/tpl-cities) and the [ca-30x30 Assessment Explorer](https://github.com/boettiger-lab/ca-30x30/tree/main/assessment). Both run on it; see [DESIGN.md](DESIGN.md) for the plan. `example/` is a complete minimal app.
+Status: **0.24.0**. Extracted from [tpl-cities](https://github.com/boettiger-lab/tpl-cities) and the [ca-30x30 Assessment Explorer](https://github.com/boettiger-lab/ca-30x30/tree/main/assessment). Both run on it; see [DESIGN.md](DESIGN.md) for the plan. `example/` is a complete minimal app.
 
 ## An app in four files
 
@@ -64,7 +64,7 @@ The page's own stylesheet can override the palette tokens on `:root` (see the to
 | `data_base` | folder holding `data/`, when a site variant shares another's |
 | `pages` | extra tabs that show an HTML file, e.g. an About page: `[{ "id": "about", "label": "About", "file": "config/about.html", "full": true, "sources": true }]`. `full` hides the map and gives the panel the whole width; `sources` appends the citations of every dataset the app queries, from `data/sources.json` (`precompute sources`). The tab is kept in the link (`?view=about`) |
 | `chat` | an optional assistant; see [Chat](#chat). Without this block no LLM code loads |
-| `overlays` | map layers under the boundaries, as the extension `overlays` (below) with a declared popup: `popup_title` (a property) and `popup_fields` (`["Country", ["Area (ha)", "Area"]]`); `"visible": false` starts the layer switched off; `"above": true` draws it over the boundaries (and leaderboard colours) instead of under them; `"popup_priority": true` shows its popup rather than the area's wherever one of its features is under the pointer, for features that lie inside areas such as project footprints (without it the area's popup wins); a click still selects the area underneath; `"param_filters"` shows only the features that match the current settings (see [Overlay filters](#overlay-filters)) |
+| `overlays` | map layers under the boundaries, as the extension `overlays` (below) with a declared popup; `"tiles"` (an XYZ raster URL, such as a TiTiler COG endpoint) instead of `url` and `source_layer` draws a raster layer, at 75% opacity unless `paint` sets `raster-opacity`; `"toggle": "Label"` adds a switch in the map legend: `popup_title` (a property) and `popup_fields` (`["Country", ["Area (ha)", "Area"]]`); `"visible": false` starts the layer switched off; `"above": true` draws it over the boundaries (and leaderboard colours) instead of under them; `"popup_priority": true` shows its popup rather than the area's wherever one of its features is under the pointer, for features that lie inside areas such as project footprints (without it the area's popup wins); a click still selects the area underneath; `"param_filters"` shows only the features that match the current settings (see [Overlay filters](#overlay-filters)) |
 
 An area type:
 
@@ -253,6 +253,19 @@ Template tokens in theme SQL: `{{AOI}}` (the area's res-8 cells, `h0, h8`), `{{A
 - Scoring runs in the browser. A variable's percentile is the mid-rank of `dir × value` among the areas in view (0–100, ties share the midpoint of their rank range); with every area in view it equals a SQL mid-rank `pct`. A pillar score is the weighted mean of its variables' percentiles; the overall score is the weighted mean of the pillar scores.
 - The scoring panel sets pillar weights and, per variable, on/off, weight and direction. Weights run from 0 to 3. `pillars[].weight` and `variables` set the defaults; a ± column shows each area's change in rank from them.
 - `scope` adds a Global / subset switch: the subset is the areas whose `field` (from the first row of that theme's results) is at least `min`. Percentiles are recomputed among the subset.
+- `filter` adds a filter builder above the scoring, so the reader decides which areas are ranked. Its fields come from one precomputed query with one row per area:
+
+  ```json
+  "filter": { "theme": "parcel", "query": "parcel", "default": "corridors",
+    "fields": [{ "field": "herd_max", "label": "Largest share of a herd", "unit": "%" },
+               { "field": "easement_cost", "label": "Easement cost", "format": "usd", "scale": "log" },
+               { "field": "county", "label": "County", "type": "text" }],
+    "presets": [{ "id": "corridors", "label": "Corridors and winter ranges", "description": "…",
+                  "groups": [[["gcrp", "<", 5]], [["herd_max", ">=", 10], ["winter_max", ">=", 50]]] }] }
+  ```
+
+  A filter is a list of groups that must all hold, and a group holds when any one of its conditions does, so the preset above reads "Grassland CRP under 5, and a herd share of 10 or more or winter range of 50 or more". Numeric fields take ≥, >, ≤, <, = and ≠ with a number box and a slider over the field's range (`"scale": "log"` spreads skewed values such as costs); an area with no value fails. Text fields take "is one of" or "is not one of" over their values (or `options`). Presets fill the builder with a filter the reader can then edit, and `default` names the one applied on opening. Areas that fail leave the view as areas outside the scope do: percentiles and ranks are recomputed among the areas that pass. The filter is kept in the link (`filter=herd_max.ge.10,winter_max.ge.50|gcrp.lt.5`) and noted in the CSV header. A drawn area has no field values and is not filtered.
+- With a `filter` (or `"area_filter": true`), the reader may also draw an area on the map or upload GeoJSON polygons, and only the areas whose point lies inside are ranked; clearing it ranks them all again. The point is the list row's `x` and `y` when the `list` query returns them (give an interior point for irregular areas), else the middle of its box. The test runs in the browser with no query, and the area is not kept in the link.
 - Names in the table show the area on the map; › opens its profile. Clicking the map finds the area's row. The map colours areas by overall score.
 - `default: true` makes the leaderboard the landing view (a link without `view=leaderboard` still opens the profile it names).
 - The view and any non-default scoring are kept in the URL (`?view=leaderboard&score=scope=priority;carbon=2;carbon.irrecoverable_mt=-1`), so a re-weighted view is a link. The CSV download records the scoring it used.
