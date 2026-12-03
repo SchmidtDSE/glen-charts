@@ -161,9 +161,18 @@ export class MapView {
     async addOverlay(o) {
         await this.ready;
         const m = this.map;
-        const src = `ov-${o.id}`, layer = `ov-${o.id}-${o.type || 'fill'}`;
-        if (!m.getSource(src)) m.addSource(src, { type: 'vector', url: `pmtiles://${o.url}` });
-        m.addLayer({ id: layer, type: o.type || 'fill', source: src, 'source-layer': o.source_layer, paint: o.paint || {} }, o.above ? undefined : 'ref');
+        // "tiles": an XYZ raster tile URL (e.g. a TiTiler COG endpoint) instead of a PMTiles vector layer
+        const raster = !!o.tiles;
+        const type = raster ? 'raster' : o.type || 'fill';
+        const src = `ov-${o.id}`, layer = `ov-${o.id}-${type}`;
+        if (!m.getSource(src)) {
+            m.addSource(src, raster
+                ? { type: 'raster', tiles: [o.tiles], tileSize: o.tile_size || 256, ...(o.attribution ? { attribution: o.attribution } : {}) }
+                : { type: 'vector', url: `pmtiles://${o.url}` });
+        }
+        m.addLayer(raster
+            ? { id: layer, type, source: src, paint: { 'raster-opacity': 0.75, ...(o.paint || {}) } }
+            : { id: layer, type, source: src, 'source-layer': o.source_layer, paint: o.paint || {} }, o.above ? undefined : 'ref');
         (this._overlays ??= new Map()).set(o.id, layer);
         if (this._overlayFilters?.has(o.id)) m.setFilter(layer, this._overlayFilters.get(o.id));
         if (!o.popup) return;
