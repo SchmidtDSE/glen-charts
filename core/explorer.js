@@ -796,7 +796,7 @@ class Explorer {
             this.mapView.select(feature.id);
             return;
         }
-        if (this.customView()) this.setView('profile');
+        if (this.customView() && !this.customView().chat) this.setView('profile');
         if (s.jur.multiple) {
             if (replace) s.picked = [feature];
             else if (!s.picked.some(x => sameId(x.id, feature.id))) s.picked = [...s.picked, feature];
@@ -904,6 +904,8 @@ class Explorer {
             ...(lb ? [{ id: 'leaderboard', label: lb.tab || 'Leaderboard' }] : []),
             ...(app.pages || []).map(p => ({ ...p, page: true })),
             ...this.ext.views,
+            // chat.tab: the assistant in a tab of its own, beside the map, rather than docked under the report
+            ...(app.chat?.tab ? [{ id: 'chat', label: typeof app.chat.tab === 'string' ? app.chat.tab : app.chat.title || 'Chat', chat: true }] : []),
         ];
     }
 
@@ -955,6 +957,14 @@ class Explorer {
     async renderCustomView(v) {
         const r = this.$('#report');
         this.hideHint();
+        if (v.chat) {
+            await this.chatReady;
+            if (this.state.view !== v.id) return;
+            if (this.chat?.dock) r.replaceChildren(this.chat.dock);
+            else r.innerHTML = '<p class="err">The chat could not be loaded.</p>';
+            this.chat?.focus?.();
+            return;
+        }
         if (!v.page) {
             r.innerHTML = '';
             await v.render(r, { engine: this.engine, app: this.config.app, explorer: this });
@@ -985,6 +995,35 @@ class Explorer {
     }
 
     /**
+     * The leaderboard, made on first use: by opening its tab, or by the
+     * assistant's set_ranking from the chat tab. It draws into whatever
+     * element lb.el is; off its own tab that is a detached one.
+     */
+    ensureLeaderboard() {
+        if (this.lb) return this.lb;
+        const spec = this.config.app.leaderboard, jur = this.leaderboardJur();
+        this.lb = new Leaderboard(document.createElement('div'), {
+            engine: this.engine, spec, jur, mapView: this.mapView,
+            onShow: f => {
+                const bbox = ['xmin', 'ymin', 'xmax', 'ymax'].map(k => Number(f[k]));
+                this.mapView.select(f.id, bbox);
+            },
+            onOpen: f => { this.setView('profile', { carry: false, resume: false }).then(() => this.pick(f, { replace: true })); },
+            onHover: id => this.mapView.highlight(id),
+            onScores: res => this.colorByScore(res),
+            onChange: () => this.writeHash(),
+            // sources whose areas are ranked among this type: a button to draw one
+            drawSources: this.ext.sources.filter(x => this.compareKindFor(x) === jur.id),
+            onDraw: id => { this.setView('profile', { carry: false, resume: false }).then(() => this.setMode(id)); },
+            onOpenDrawn: () => this.setView('profile', { carry: false }),
+        });
+        this.mapView.popupExtra = id => (this.state.view === 'leaderboard' ? this.lb.popupFor(id) : '');
+        // a score= the link gave before the leaderboard was made: start from it, and use it once
+        if (this.pendingScore != null) { this.lb.setStateString(this.pendingScore); this.pendingScore = null; }
+        return this.lb;
+    }
+
+    /**
      * carry: leaving the leaderboard for the profile opens the area last
      * clicked there (on the map or by name), so the profile shows the area the
      * map just zoomed to. Callers that choose an area themselves pass false.
@@ -995,6 +1034,9 @@ class Explorer {
         const s = this.state;
         const from = s.view;
         s.view = view;
+        // off its tab the leaderboard draws into a detached element, and a load in flight is dropped,
+        // so it never writes over the panel that replaced it
+        if (this.lb && from === 'leaderboard' && view !== 'leaderboard') { this.lb.token++; this.lb.el = document.createElement('div'); }
         this.markView();
         const custom = this.customView();
         if (custom) {
@@ -1006,25 +1048,7 @@ class Explorer {
             this.hideHint();
             this.mapView.clearChoropleth();
             this.$('#map-chips').hidden = true;
-            if (!this.lb) {
-                this.lb = new Leaderboard(this.$('#report'), {
-                    engine: this.engine, spec, jur, mapView: this.mapView,
-                    onShow: f => {
-                        const bbox = ['xmin', 'ymin', 'xmax', 'ymax'].map(k => Number(f[k]));
-                        this.mapView.select(f.id, bbox);
-                    },
-                    onOpen: f => { this.setView('profile', { carry: false, resume: false }).then(() => this.pick(f, { replace: true })); },
-                    onHover: id => this.mapView.highlight(id),
-                    onScores: res => this.colorByScore(res),
-                    onChange: () => this.writeHash(),
-                    // sources whose areas are ranked among this type: a button to draw one
-                    drawSources: this.ext.sources.filter(x => this.compareKindFor(x) === jur.id),
-                    onDraw: id => { this.setView('profile', { carry: false, resume: false }).then(() => this.setMode(id)); },
-                    onOpenDrawn: () => this.setView('profile', { carry: false }),
-                });
-                this.mapView.popupExtra = id => (this.state.view === 'leaderboard' ? this.lb.popupFor(id) : '');
-            }
-            if (lbState === null && this.pendingScore != null) { lbState = this.pendingScore; this.pendingScore = null; }
+            this.ensureLeaderboard();
             if (lbState !== null) this.lb.setStateString(lbState);
             this.lb.el = this.$('#report');
             this.lbFocusAtEntry = this.lb.focusId;
@@ -1091,7 +1115,7 @@ class Explorer {
     colorByScore(res) {
         const spec = this.config.app.leaderboard;
         const legend = this.$('#map-legend');
-        if (!spec.map || this.state.view !== 'leaderboard') return;
+        if (!spec.map || (this.state.view !== 'leaderboard' && this.state.view !== 'chat')) return;
         const ramp = spec.map.ramp || ['#f7fcb9', '#c2e699', '#78c679', '#31a354', '#006837'];
         const vals = res.rows.filter(r => r.inView && r.overall !== null);
         const breaks = quantileBreaks(vals.map(r => r.overall), ramp.length);
@@ -1108,6 +1132,7 @@ class Explorer {
     }
 
     renderIntro() {
+        if (this.state.view !== 'profile') return;
         const app = this.config.app;
         const r = this.$('#report');
         const what = (this.state.jur?.singular || 'place').toLowerCase();
@@ -1269,7 +1294,13 @@ class Explorer {
      * The optional assistant (app.chat). core/chat.js and the agent it uses
      * load only here, so an app without a chat block loads no LLM code.
      */
-    async mountChat() {
+    mountChat() {
+        // the chat tab waits on this before showing the chat
+        this.chatReady = this._mountChat();
+        return this.chatReady;
+    }
+
+    async _mountChat() {
         try {
             const { mountChat } = await import('./chat.js');
             this.chat = await mountChat(this);
