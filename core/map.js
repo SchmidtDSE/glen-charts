@@ -367,7 +367,9 @@ export class MapView {
             // xmin > xmax: the area crosses the antimeridian; fit across it
             const xmax = bbox[2] < bbox[0] ? bbox[2] + 360 : bbox[2];
             const narrow = window.matchMedia('(max-width: 820px)').matches;
-            this.map.fitBounds([[bbox[0], bbox[1]], [xmax, bbox[3]]], { padding: narrow ? 20 : 50, duration: 800 });
+            // the area type's select_max_zoom keeps a small area's neighbours in view
+            const maxZoom = Number(this.jur?.select_max_zoom);
+            this.map.fitBounds([[bbox[0], bbox[1]], [xmax, bbox[3]]], { padding: narrow ? 20 : 50, duration: 800, ...(Number.isFinite(maxZoom) && maxZoom > 0 && { maxZoom }) });
         }
     }
 

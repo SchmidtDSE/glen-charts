@@ -32,6 +32,7 @@
  *                   "variables": { "<variable>": { "weight": 0 to switch off by default, "reverse": true,
                                                   "comparable": false to leave it out of a drawn area's scores } } }],
  *     "overall": { "label": "Overall", "note": "…" },
+ *     "open_on_click": true to open an area's profile from its name or a map click (default: show it on the map),
  *     "scope": { "theme": "priority", "query": "priority", "field": "priority_share", "min": 0.5,
  *                "detail_field"?, "label": "Priority countries", "global_label": "Global", "column"?: "Priority", "note"? },
  *     "map": { "label": "Overall score", "ramp": [colours] },
@@ -580,13 +581,14 @@ export class Leaderboard {
                 if (tr?.dataset.id === '__drawn__') { if (e.target.closest('button')) this.ctx.onOpenDrawn?.(); return; }
                 const r = tr && this.byId.get(tr.dataset.id);
                 if (!r) return;
-                if (e.target.closest('.lb-open')) this.ctx.onOpen?.(r.feature);
+                if (e.target.closest('.lb-open') || (e.target.closest('.lb-name') && this.spec.open_on_click)) this.ctx.onOpen?.(r.feature);
                 else { this.focus(r.id, { scroll: false }); this.ctx.onShow?.(r.feature); }
             });
             tbody.addEventListener('keydown', e => {
                 const tr = e.target.closest('tr');
                 const r = tr && this.byId.get(tr.dataset.id);
-                if (r && e.key === 'Enter') { this.focus(r.id, { scroll: false }); this.ctx.onShow?.(r.feature); }
+                if (r && e.key === 'Enter' && this.spec.open_on_click) this.ctx.onOpen?.(r.feature);
+                else if (r && e.key === 'Enter') { this.focus(r.id, { scroll: false }); this.ctx.onShow?.(r.feature); }
             });
             tbody.addEventListener('mouseover', e => { const tr = e.target.closest('tr'); if (tr && tr.dataset.id !== '__drawn__') this.ctx.onHover?.(tr.dataset.id); });
             tbody.addEventListener('mouseleave', () => this.ctx.onHover?.(null));
@@ -637,7 +639,7 @@ export class Leaderboard {
             <tr data-id="${escapeHtml(r.id)}" tabindex="0" class="${r.id === this.focusId ? 'focus' : ''}">
                 <td class="num rank">${r.rank ?? ''}</td>
                 <td class="num delta ${r.delta > 0 ? 'up' : r.delta < 0 ? 'down' : ''}">${r.delta > 0 ? '↑' + r.delta : r.delta < 0 ? '↓' + -r.delta : ''}</td>
-                <td class="name"><button type="button" class="lb-name" title="Show on the map">${escapeHtml(r.name)}</button></td>
+                <td class="name"><button type="button" class="lb-name" title="${this.spec.open_on_click ? `Open ${escapeHtml((this.spec.profile_tab || 'profile').toLowerCase())}` : 'Show on the map'}">${escapeHtml(r.name)}</button></td>
                 <td class="num overall"><b>${fmt(r.overall, 'num1')}</b>${r.partial && r.overall !== null ? '*' : ''}</td>
                 ${pillars.map(p => bar(r.pillars[p.theme.id], p.color)).join('')}
                 ${sc ? shareCell(r, sc) : ''}
