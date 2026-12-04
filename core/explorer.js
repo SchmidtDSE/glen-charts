@@ -786,7 +786,12 @@ class Explorer {
         const s = this.state;
         if (!feature || !s.jur) return;
         if (s.view === 'leaderboard' && this.lb) {
-            // a map click on the leaderboard finds the row; the profile opens from the row
+            // leaderboard.open_on_click: a map click opens the area's profile, as its row's › does
+            if (this.config.app.leaderboard?.open_on_click) {
+                this.setView('profile', { carry: false, resume: false }).then(() => this.pick(feature, { replace: true }));
+                return;
+            }
+            // otherwise a map click finds the row; the profile opens from the row
             this.lb.focus(feature.id);
             this.mapView.select(feature.id);
             return;
