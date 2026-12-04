@@ -4,7 +4,7 @@ A library for small, static web apps that profile an area: pick a place, or a wh
 
 An app is configuration: `config/app.json`, one folder per theme with its SQL, and precomputed `data/`. The library supplies the page layout, the map, the query engine (MCP server or DuckDB-wasm in the browser), the charts, the report export with runnable code and data citations, and a precompute CLI.
 
-Status: **0.26.0**. Extracted from [tpl-cities](https://github.com/boettiger-lab/tpl-cities) and the [ca-30x30 Assessment Explorer](https://github.com/boettiger-lab/ca-30x30/tree/main/assessment). Both run on it; see [DESIGN.md](DESIGN.md) for the plan. `example/` is a complete minimal app.
+Status: **0.27.0**. Extracted from [tpl-cities](https://github.com/boettiger-lab/tpl-cities) and the [ca-30x30 Assessment Explorer](https://github.com/boettiger-lab/ca-30x30/tree/main/assessment). Both run on it; see [DESIGN.md](DESIGN.md) for the plan. `example/` is a complete minimal app.
 
 ## An app in four files
 
@@ -290,18 +290,20 @@ An app may add an assistant beside the report. It is optional: the explorer impo
 ```json
 "chat": {
   "title": "Chat",
+  "tab": "Chat",
   "system_prompt": "config/chat.md",
   "examples": ["Which of these grants have no match requirement?"],
   "welcome": "Ask about this area.",
-  "llm_models": [{ "value": "model-id", "label": "Model", "endpoint": "/api/llm", "api_key": "unused" }],
-  "llm_model": "model-id"
+  "llm_endpoint": "/api/llm"
 }
 ```
 
-- The models may come from `config.json` next to the page instead (`llm_models`, `llm_model`), so a deployment can point at a server-side proxy and keep keys out of the app.
-- The agent loop and the chat interface are [glen-harness](https://github.com/SchmidtDSE/glen-harness)'s, loaded from `harness_url` (default: glen-harness v0.1.0 on jsDelivr). It is the chat geo-agent apps show: a stop button (and Esc) to end a turn, each turn's tool calls and SQL in a collapsible list, a model selector and the auto-approve and reasoning toggles. Its colours follow the app's `--primary`. A development page can set `window.GLEN_HARNESS` to a local checkout.
+- `llm_endpoint` names a model proxy ([open-llm-proxy](https://github.com/boettiger-lab/open-llm-proxy)), and the model picker offers the models of the app key's tier, with its default selected, as in glen apps. A fixed list may be given instead as `llm_models` (`[{ "value", "label", "endpoint", "api_key" }]`) and `llm_model`. Either may come from `config.json` next to the page, so a deployment can point at a server-side proxy and keep keys out of the app.
+- `tab` puts the chat in a tab of its own, beside the map, after the profile, leaderboard and pages; a string names the tab (`true` uses `title`). Without it the chat is a dock under the report. The tab's conversation is kept when the reader moves between tabs, and choosing an area on the map from the chat tab keeps the chat open.
+- The agent loop and the chat interface are [glen-harness](https://github.com/SchmidtDSE/glen-harness)'s, loaded from `harness_url` (default: glen-harness v0.11.1 on jsDelivr, the version glen v4.12 uses). It is the chat geo-agent apps show: a stop button (and Esc) to end a turn, each turn's tool calls and SQL in a collapsible list, a model selector and the auto-approve and reasoning toggles. Its colours follow the app's `--primary`. A development page can set `window.GLEN_HARNESS` to a local checkout.
 - The chat's session export is off by default, because its SQL holds the area tokens unexpanded; `"export": true` turns it on.
 - The assistant's tools work through the explorer's own query engine: `query` (SQL, with the area tokens `{{AOI}}`, `{{AOI10}}`, `{{ID}}`, `{{KIND}}` and every param expanded for the chosen area), `current_view` (the area, settings and every panel's current results), `add_card`, `select_area` and `set_param`.
+- Over the map: `set_layer` switches a map layer (an overlay with a `toggle`) on or off; `color_areas` colours the areas whose ids a query returns, in one colour or in quantile classes of a value column, with a legend, and fits the map to them; `zoom_to` fits the map to areas or a box; `clear_map` removes the colours. With a leaderboard, `get_ranking` gives its variables, filter fields, presets, current state and top areas, and `set_ranking` changes the filter (a preset, or groups of conditions), the theme weights and the variable weights, colours the map by the new score and keeps the change in the link, so the leaderboard tab opens with it. `open_view` moves the reader to another tab when they ask.
 - `add_card` shows a result as a table or a bar chart in the chat. **Add to report** turns it into a report panel whose SQL re-runs for each area the reader picks, with its SQL under "Method & SQL" like any other panel.
 - The system prompt describes the tools and tokens, lists every panel's SQL template so the model can reuse its datasets and joins, and appends the app's own `system_prompt` file.
 

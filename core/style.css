@@ -521,6 +521,10 @@ details.method pre {
     --danger-fg: var(--danger);
 }
 .chat-dock.compact { height: auto; }
+/* chat.tab: the chat fills the report panel of its own tab, which then does not scroll itself */
+#report:has(> .chat-tab) { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.chat-dock.chat-tab { flex: 1 1 auto; height: auto; border-top: none; }
+.chat-dock.chat-tab #chat-container { font-size: 14px; }
 .chat-dock.compact #chat-messages, .chat-dock.compact #chat-footer { display: none; }
 .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--line); }
 .chat-head b { font-size: 14px; }

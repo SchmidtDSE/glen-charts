@@ -1003,7 +1003,7 @@ export function drawnRankCard({ engine, spec, jur, aoi, state, isCurrent = () =>
 
 /* ------------------------------------------------------------- helpers */
 
-const clampW = w => Math.max(0, Math.min(MAX_W, Math.round(Number(w) * 4) / 4)) || 0;
+export const clampW = w => Math.max(0, Math.min(MAX_W, Math.round(Number(w) * 4) / 4)) || 0;
 const wText = w => (w === 0 ? 'off' : `${w}×`);
 const splitKey = k => { const i = k.indexOf(':'); return [k.slice(0, i), k.slice(i + 1)]; };
 const dirText = (v, normal) => ((normal ? v.dir : -v.dir) > 0 ? 'Higher values score higher' : 'Lower values score higher');
