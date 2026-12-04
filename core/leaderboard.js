@@ -66,6 +66,9 @@ import { hover } from './charts.js';
 import * as F from './filter.js';
 
 const MAX_W = 3;
+// Rows drawn at first: rebuilding thousands of rows on every slider move made the
+// leaderboard slow to answer. "Show all" draws the rest; a focused or drawn area's row is always drawn.
+export const ROW_LIMIT = 200;
 
 export class Leaderboard {
     /**
@@ -187,7 +190,10 @@ export class Leaderboard {
 
     /** Scores for the current state, and for the default state in the same scope (for rank changes). */
     compute() {
-        const cur = score(this.data, this.state, this.spec);
+        // percentiles kept while the data and the areas in view are the same (only weights changed)
+        const viewKey = [this.data, this.state.scope, F.toString(this.state.filter), this.state.area];
+        if (!this.pctCache || this.pctCache.key.some((k, i) => k !== viewKey[i])) this.pctCache = { key: viewKey, pct: new Map() };
+        const cur = score(this.data, this.state, this.spec, this.pctCache);
         // the drawn area at the rank it would take; the other areas' scores and ranks are without it
         if (this.drawn) {
             const d = scoreDrawn(this.data, this.drawn.vals, this.state, this.spec, { inScope: this.drawn.inScope });
@@ -198,8 +204,13 @@ export class Leaderboard {
                 inView: this.state.scope !== 'priority' || !this.spec.scope || this.drawn.inScope,
             };
         }
-        const def = score(this.data, { ...defaultState(this.spec), scope: this.state.scope, filter: this.state.filter, area: this.state.area, vars: fillVars(this.data, this.spec) }, this.spec);
-        const defRank = new Map(def.rows.map(r => [r.id, r.rank]));
+        // the default scoring depends only on the data and which areas are in view, not on the weights: kept until those change
+        const key = [this.data, this.state.scope, F.toString(this.state.filter), this.state.area];
+        if (!this.defCache || this.defCache.key.some((k, i) => k !== key[i])) {
+            const def = score(this.data, { ...defaultState(this.spec), scope: this.state.scope, filter: this.state.filter, area: this.state.area, vars: fillVars(this.data, this.spec) }, this.spec);
+            this.defCache = { key, rank: new Map(def.rows.map(r => [r.id, r.rank])) };
+        }
+        const defRank = this.defCache.rank;
         for (const r of cur.rows) {
             const d = defRank.get(r.id);
             r.delta = r.rank && d ? d - r.rank : 0;
@@ -635,7 +646,10 @@ export class Leaderboard {
             if (vb === null || vb === undefined) return -1;
             return (typeof va === 'string' ? va.localeCompare(vb) : va - vb) * dir;
         });
-        tbody.innerHTML = shown.map(r => r.drawn ? drawnRow(r, pillars, sc, this.spec) : `
+        const total = shown.length;
+        const limit = this.showAll ? Infinity : ROW_LIMIT;
+        const drawnRows = total > limit ? shown.filter((r, i) => i < limit || r.drawn || r.id === this.focusId) : shown;
+        tbody.innerHTML = drawnRows.map(r => r.drawn ? drawnRow(r, pillars, sc, this.spec) : `
             <tr data-id="${escapeHtml(r.id)}" tabindex="0" class="${r.id === this.focusId ? 'focus' : ''}">
                 <td class="num rank">${r.rank ?? ''}</td>
                 <td class="num delta ${r.delta > 0 ? 'up' : r.delta < 0 ? 'down' : ''}">${r.delta > 0 ? '↑' + r.delta : r.delta < 0 ? '↓' + -r.delta : ''}</td>
@@ -652,6 +666,16 @@ export class Leaderboard {
             if (th.dataset.sort === key) th.setAttribute('aria-sort', dir > 0 ? 'ascending' : 'descending');
         });
         tbody.querySelectorAll('[data-tip]').forEach(n => hover(n, n.dataset.tip));
+        let more = card.querySelector('.lb-more');
+        if (!more) {
+            more = document.createElement('div');
+            more.className = 'lb-more';
+            card.querySelector('.lb-scroll').after(more);
+            more.addEventListener('click', e => { if (e.target.closest('button')) { this.showAll = true; this.drawRows(); } });
+        }
+        const hidden = total - drawnRows.length;
+        more.hidden = hidden <= 0;
+        if (hidden > 0) more.innerHTML = `<span>The first ${fmt(ROW_LIMIT, 'int')} of ${fmt(nShown, 'int')} in this order.</span> <button type="button" class="ghost-btn">Show all</button>`;
     }
 
     /** Mark an area's row (e.g. after a map click) and scroll it into view. */
@@ -665,6 +689,8 @@ export class Leaderboard {
             const r = this.byId?.get(this.focusId);
             if (r && !r.inView) this.flashNote(`${r.name} is not in the ${this.outLabel()} list.`);
             else if (r && this.q) { this.q = ''; this.el.querySelector('.lb-search').value = ''; this.drawRows(); return this.focus(id, { scroll }); }
+            // a row past the first ROW_LIMIT: drawRows draws the focused row
+            else if (r && !this.showAll) { this.drawRows(); if (tbody.querySelector(`tr[data-id="${CSS.escape(this.focusId)}"]`)) return this.focus(id, { scroll }); }
             return;
         }
         tr.classList.add('focus');
@@ -783,8 +809,12 @@ export function filterFields(fl, rows) {
     });
 }
 
-/** Score every row under `state`; returns { rows, inView, ranked } with rows carrying pillars, overall, rank. */
-export function score(data, state, spec) {
+/**
+ * Score every row under `state`; returns { rows, inView, ranked } with rows carrying pillars, overall, rank.
+ * cache: { key, pct } kept by the caller. A variable's percentiles depend only on the areas in view and its
+ * direction, not on the weights, so with the same key (the data and what is in view) they are reused.
+ */
+export function score(data, state, spec, cache = null) {
     // rows without field values (a drawn area) are not filtered
     const inView = r => (state.scope !== 'priority' || r.inScope) && (r.facts === undefined || F.passes(state.filter, r.facts))
         && (!state.area || r.pt === undefined || F.inArea(state.area.geoms, r.pt));
@@ -795,8 +825,14 @@ export function score(data, state, spec) {
         for (const v of p.variables) {
             const vs = state.vars[v.key] || { w: 1, rev: false };
             const d = vs.rev ? -v.dir : v.dir;
-            const pts = view.map(r => ({ id: r.id, x: r.vals[v.key] })).filter(o => o.x !== null && o.x !== undefined).map(o => ({ id: o.id, x: d * o.x }));
-            for (const [id, pct] of midRank(pts)) byId.get(id).pct[v.key] = pct;
+            const ck = `${v.key}|${d}`;
+            let pcts = cache?.pct.get(ck);
+            if (!pcts) {
+                const pts = view.map(r => ({ id: r.id, x: r.vals[v.key] })).filter(o => o.x !== null && o.x !== undefined).map(o => ({ id: o.id, x: d * o.x }));
+                pcts = midRank(pts);
+                cache?.pct.set(ck, pcts);
+            }
+            for (const [id, pct] of pcts) byId.get(id).pct[v.key] = pct;
         }
     }
     for (const r of out) {
@@ -1124,6 +1160,7 @@ export const leaderboardCss = `
    sticks to, and it never scrolls vertically, so the header would scroll away
    with the rows. The report panel scrolls instead, sideways too when narrow. */
 .lb-scroll { overflow: visible; }
+.lb-more { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px 0 2px; font-size: 12px; color: var(--text-3); }
 .lb-table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .lb-table th {
     /* stick at the panel's top edge, not below its top padding, so no row shows above */
