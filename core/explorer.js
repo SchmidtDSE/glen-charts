@@ -1018,6 +1018,8 @@ class Explorer {
             onOpenDrawn: () => this.setView('profile', { carry: false }),
         });
         this.mapView.popupExtra = id => (this.state.view === 'leaderboard' ? this.lb.popupFor(id) : '');
+        // a score= the link gave before the leaderboard was made: start from it, and use it once
+        if (this.pendingScore != null) { this.lb.setStateString(this.pendingScore); this.pendingScore = null; }
         return this.lb;
     }
 
@@ -1047,7 +1049,6 @@ class Explorer {
             this.mapView.clearChoropleth();
             this.$('#map-chips').hidden = true;
             this.ensureLeaderboard();
-            if (lbState === null && this.pendingScore != null) { lbState = this.pendingScore; this.pendingScore = null; }
             if (lbState !== null) this.lb.setStateString(lbState);
             this.lb.el = this.$('#report');
             this.lbFocusAtEntry = this.lb.focusId;
