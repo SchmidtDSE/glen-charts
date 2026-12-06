@@ -4,6 +4,8 @@ A library for small, static web apps that profile an area: pick a place, or a wh
 
 An app is configuration: `config/app.json`, one folder per theme with its SQL, and precomputed `data/`. The library supplies the page layout, the map, the query engine (MCP server or DuckDB-wasm in the browser), the charts, the report export with runnable code and data citations, and a precompute CLI.
 
+> **Frozen at v0.27.1 (2026-12-06).** glen-charts takes no new features, only fixes that a pinned page needs. Its building blocks are moving into [glen](https://github.com/SchmidtDSE/glen), so that one library serves maps, chat and charts; see [SchmidtDSE/glen#572](https://github.com/SchmidtDSE/glen/issues/572). Pages pinned to a glen-charts tag keep working, and each moves to glen when glen gives the same answers.
+
 Status: **0.27.1**. Extracted from [tpl-cities](https://github.com/boettiger-lab/tpl-cities) and the [ca-30x30 Assessment Explorer](https://github.com/boettiger-lab/ca-30x30/tree/main/assessment). Both run on it; see [DESIGN.md](DESIGN.md) for the plan. `example/` is a complete minimal app.
 
 ## An app in four files
